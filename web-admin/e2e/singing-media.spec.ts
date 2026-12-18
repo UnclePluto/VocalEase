@@ -11,7 +11,7 @@ function wav(frequency:number){
  return body
 }
 const envelope=(data:unknown)=>({code:'ok',message:'',request_id:'media-browser',data})
-const session={id:'s1',status:'completed',duration_seconds:10,score:80,burp_count:1,is_mock:true,patient:{name:'测试患者',medical_record_no:'P001'},song:{title:'音轨验证'},media:[{asset_id:'patient',media_type:'singing_audio',status:'ready',mime:'audio/wav',size:960044}],analysis_results:[{task_type:'singing_audio_metrics',status:'completed',is_mock:true,payload:{burp_events:[3]},time_series:{snr_db:{sample_interval_ms:1000,values:[32]}}}],playback:{source_asset_id:'source',accompaniment_asset_id:'backing',reference_version:null,combined_available:true,metadata:{schema_version:1,sample_rate:48000,source_asset_id:'source',accompaniment_asset_id:'backing',reference_version:null,mode_changes:[],anchors:[{recording_ms:0,song_ms:0,track:'accompaniment',playing:true,segment:0},{recording_ms:10000,song_ms:10000,track:'accompaniment',playing:false,segment:0}]}}}
+const session={id:'s1',status:'completed',duration_seconds:10,score:80,burp_count:1,is_mock:true,patient:{name:'测试患者',medical_record_no:'P001'},song:{title:'音轨验证'},music_feedback:{version:1,source:'recorded_audio',duration_ms:10000,phrases:[{start_ms:3100,end_ms:5000,voiced_ms:1200,median_cents:-12,within_50_cents_percent:86}]},media:[{asset_id:'patient',media_type:'singing_audio',status:'ready',mime:'audio/wav',size:960044}],analysis_results:[{task_type:'singing_audio_metrics',status:'completed',is_mock:true,payload:{burp_events:[3]},time_series:{snr_db:{sample_interval_ms:1000,values:[32]}}}],playback:{source_asset_id:'source',accompaniment_asset_id:'backing',reference_version:null,combined_available:true,alignment_verified:true,accompaniment_offset_ms:0,metadata:{schema_version:1,sample_rate:48000,source_asset_id:'source',accompaniment_asset_id:'backing',reference_version:null,mode_changes:[],anchors:[{recording_ms:0,song_ms:0,track:'accompaniment',playing:true,segment:0},{recording_ms:10000,song_ms:10000,track:'accompaniment',playing:false,segment:0}]}}}
 async function prepare(page:Page,frequency=220,denied=false,initial='/singing/s1',prepareMedia=false,withVideo=false,videoGate?:Promise<void>){
  await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname
@@ -125,4 +125,13 @@ test('录像授权迟到时真实MP4静音跟随且患者播放连续',async({pa
  await expect.poll(()=>page.evaluate(()=>Math.abs(document.querySelector('video')!.currentTime-document.querySelector('audio')!.currentTime))).toBeLessThanOrEqual(.1)
  expect(await page.locator('video').evaluate(node=>({muted:(node as HTMLVideoElement).muted,controls:(node as HTMLVideoElement).controls}))).toEqual({muted:true,controls:false})
  await expect(page.locator('.voice-pitch')).toHaveText('220 Hz')
+})
+
+
+test('录音逐句回听按录音时间定位，模拟分数保持隐藏', async ({ page }) => {
+  await prepare(page)
+  await expect(page.getByText('综合得分')).toHaveCount(0)
+  await page.getByRole('button', { name: /片段 1/ }).click()
+  await expect.poll(() => page.locator('audio').first().evaluate(el => (el as HTMLAudioElement).currentTime)).toBeGreaterThanOrEqual(3.1)
+  await expect(page.getByRole('button', { name: '暂停', exact: true })).toBeVisible()
 })

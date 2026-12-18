@@ -2,6 +2,7 @@ import hashlib
 import json
 from uuid import UUID
 from django.db import transaction
+from django.db.models import F, Func, IntegerField
 from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import PermissionDenied
 from apps.accounts.models import Role
@@ -42,10 +43,46 @@ def current_reference_pitch(song, *, ready_only=False):
     return None
 
 
+class _NoteCount(Func):
+    """只在数据库中计数，避免为一页歌曲反序列化所有历史音符。"""
+    function = "json_array_length"
+    output_field = IntegerField()
+
+    def as_postgresql(self, compiler, connection, **extra):
+        return self.as_sql(compiler, connection, function="jsonb_array_length", **extra)
+
+
+def reference_pitch_summaries(songs, *, ready_only=False):
+    by_id = {song.id: song for song in songs}
+    summaries = {
+        song_id: {"status": "missing", "version": None, "note_count": 0}
+        for song_id in by_id
+    }
+    rows = SongReferencePitch.objects.filter(song_id__in=by_id).exclude(status="stale")
+    if ready_only:
+        rows = rows.filter(status="ready")
+    rows = rows.annotate(
+        origin_type=F("document__origin__type"),
+        note_count=_NoteCount(F("document__notes")),
+    ).values("id", "song_id", "status", "input_fingerprint", "origin_type", "note_count")
+    for row in rows:
+        song = by_id.get(row["song_id"])
+        if song is None:
+            continue
+        expected = (song.source_receipt_fingerprint if row["origin_type"] == "annotation"
+                    else asset_fingerprint(song.vocal_asset))
+        if row["input_fingerprint"] == expected:
+            summaries[song.id] = {
+                "status": row["status"], "version": str(row["id"]),
+                "note_count": row["note_count"] or 0,
+            }
+            # 按创建时间倒序，只使用首个指纹匹配的版本。
+            del by_id[song.id]
+    return summaries
+
+
 def reference_pitch_status(song):
-    pitch = current_reference_pitch(song)
-    return {'status': pitch.status if pitch else 'missing', 'version': str(pitch.id) if pitch else None,
-            'note_count': len(pitch.document.get('notes', [])) if pitch else 0}
+    return reference_pitch_summaries([song])[song.id]
 
 
 def read_reference_pitch(*, song_id: UUID, version: UUID | None = None) -> dict:

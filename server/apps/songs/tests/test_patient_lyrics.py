@@ -25,7 +25,12 @@ def test_patient_reads_uploaded_lrc_without_storage_url(patient, tmp_path, setti
     client.force_authenticate(patient.user)
     response = client.get(f"/api/v1/patient/songs/{song.id}/lyrics/")
     assert response.status_code == 200, response.content
-    assert response.json()["data"] == {"lines": [{"time_ms": 1100, "text": "第一句"}, {"time_ms": 3600, "text": "第二句"}]}
+    from apps.songs.reference_pitch_services import asset_fingerprint
+    song.refresh_from_db()
+    assert response.json()["data"] == {
+        "lines": [{"time_ms": 1100, "text": "第一句"}, {"time_ms": 3600, "text": "第二句"}],
+        "lyrics_fingerprint": asset_fingerprint(song.lyrics_asset),
+    }
     client.force_authenticate(None)
     assert client.get(f"/api/v1/patient/songs/{song.id}/lyrics/").status_code == 401
 

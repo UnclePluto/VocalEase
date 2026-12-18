@@ -11,6 +11,7 @@ from django.utils import timezone
 
 from apps.analysis.models import AnalysisTask
 from apps.media.models import MediaAsset
+from apps.media.tests.legacy_schema import prepare_before_release_management
 from apps.songs.models import Song
 from apps.singing.models import SingingSession
 
@@ -22,7 +23,7 @@ def legacy_boundary_before_experience_barrier(db, request):
     # 此文件原有断言验证历史 singing 0001-0006 边界，显式退到新屏障之前。
     # 最新整体 schema 的禁止回退另有独立断言，不能以历史测试绕开生产保护。
     if not request.node.name.startswith("test_latest_singing_dependency_barrier"):
-        MigrationRecorder(connection).record_unapplied("media", "0010_singing_experience_schema_barrier")
+        prepare_before_release_management()
     yield
     executor = MigrationExecutor(connection)
     executor.migrate(executor.loader.graph.leaf_nodes())

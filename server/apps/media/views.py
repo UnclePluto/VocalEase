@@ -30,7 +30,7 @@ from apps.singing.schema import (
     PatientMediaUploadGrantEnvelopeSerializer,
     PrivateUrlEnvelopeSerializer,
 )
-from common.api.permissions import IsAdminNamespaceUser, MustChangePasswordPermission
+from common.api.permissions import IsAdminNamespaceUser, MustChangePasswordPermission, SystemAdminPermission
 from common.api.schema import (
     ApiEnvelopeSerializer,
     MediaUploadGrantRequestSerializer,
@@ -103,6 +103,8 @@ class GrantMixin:
             media_type, mime, size = str(payload["media_type"]), str(payload["mime"]), int(payload["size"])
         except (KeyError, TypeError, ValueError) as exc:
             raise ValidationError({"media": "media_type、mime、size 均为必填项"}) from exc
+        if media_type == "app_package" and not SystemAdminPermission().has_permission(request, self):
+            raise PermissionDenied("仅系统管理员可上传安装包")
         asset, grant = create_upload_grant(owner_type=owner_type, owner_id=owner_id, media_type=media_type, mime=mime, size=size)
         data = {"asset_id": str(asset.id), "object_key": grant.object_key, "expires_at": grant.expires_at.isoformat(), "upload_url": grant.upload_url, "upload_token": grant.upload_token, "fields": grant.fields or {}}
         if asset.backend == "local":

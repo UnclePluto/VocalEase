@@ -11,6 +11,30 @@ from apps.singing.services import create_session
 def metadata(session):
     return {'schema_version':1, 'sample_rate':48000, 'source_asset_id':str(session.playback_source_asset_id), 'accompaniment_asset_id':str(session.playback_accompaniment_asset_id), 'reference_version':None, 'anchors':[{'recording_ms':0,'song_ms':0,'track':'accompaniment','playing':True,'segment':0}], 'mode_changes':[]}
 
+
+@pytest.mark.django_db
+def test_tuned_metadata_round_trip_and_validation():
+    from apps.singing.playback import validate_playback_metadata
+    patient, session=uploaded_session()
+    session.playback_source_asset=session.song.source_asset
+    session.playback_accompaniment_asset=session.song.source_asset
+    session.save()
+    data=metadata(session)
+    data['schema_version']=2
+    data['anchors'] += [dict(data['anchors'][0],recording_ms=1000,song_ms=1000,segment=1,pitch_semitones=2,speed=.8),
+                        dict(data['anchors'][0],recording_ms=2000,song_ms=1800,segment=2,pitch_semitones=-2,speed=1.2)]
+    assert validate_playback_metadata(data,session=session)==data
+    for patch in [{'speed':True},{'speed':float('nan')},{'speed':2.1},{'pitch_semitones':2.5},{'pitch_semitones':7},{'unexpected':1}]:
+        invalid=deepcopy(data)
+        invalid['anchors'][1].update(patch)
+        with pytest.raises(ValidationError):
+            validate_playback_metadata(invalid,session=session)
+    client=APIClient();client.force_authenticate(patient.user)
+    response=client.post(f'/api/v1/patient/singing-sessions/{session.id}/submit/',{'playback_metadata':data},format='json',HTTP_IDEMPOTENCY_KEY='tuning')
+    assert response.status_code==202,response.content
+    session.refresh_from_db()
+    assert session.playback_metadata==data
+
 @pytest.mark.django_db
 def test_session_keeps_original_resources_after_song_edit(patient, doctor, tmp_path, settings):
     song=ready_song(tmp_path, settings)
@@ -196,3 +220,57 @@ def test_native_accompaniment_timeline_still_has_bounded_duration():
     data['anchors'][0]['song_ms'] = 24 * 60 * 60 * 1000 + 1
     with pytest.raises(ValidationError):
         validate_playback_metadata(data, session=session)
+
+
+@pytest.mark.django_db
+def test_dual_preview_checks_both_tracks_once_and_rejects_changed_receipts(
+    patient, tmp_path, settings, monkeypatch,
+):
+    from apps.media.backends.local import LocalStorageBackend
+    song = ready_song(tmp_path, settings)
+    client = APIClient()
+    client.force_authenticate(patient.user)
+    url = f"/api/v1/patient/songs/{song.id}/preview/?track=source&include_accompaniment=true"
+    checked = []
+    original_stat = LocalStorageBackend.stat
+
+    def stat(backend, key, *args, **kwargs):
+        checked.append(key)
+        return original_stat(backend, key, *args, **kwargs)
+
+    monkeypatch.setattr(LocalStorageBackend, "stat", stat)
+    response = client.post(url)
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["url"] != data["accompaniment"]["url"]
+    assert data["alignment_verified"] is False and not data["accompaniment"]["alignment_verified"]
+    assert checked == [song.source_asset.object_key, song.accompaniment_asset.object_key]
+    song.accompaniment_asset.sha256 = "f" * 64
+    song.accompaniment_asset.save(update_fields=["sha256"])
+    assert client.post(url).status_code == 404
+
+
+@pytest.mark.django_db
+def test_patient_lists_load_only_summary_data_and_reject_unrelated_source(
+    patient, tmp_path, settings, django_assert_num_queries,
+):
+    from uuid import uuid4
+    from apps.singing.selectors import sessions_for_admin, sessions_for_patient
+    from apps.singing.serializers import SingingSessionSummarySerializer
+    from apps.songs.selectors import songs_for_patient
+    from apps.songs.serializers import PatientSongReadSerializer
+
+    song = ready_song(tmp_path, settings)
+    session = create_session(patient_id=patient.id, song_id=song.id, idempotency_key="summary").session
+    with django_assert_num_queries(1):
+        songs = list(songs_for_patient())
+        assert "playback_alignment" in songs[0].get_deferred_fields()
+        assert PatientSongReadSerializer(songs, many=True).data[0]["id"] == str(song.id)
+    for selector in (sessions_for_patient, sessions_for_admin):
+        with django_assert_num_queries(1):
+            sessions = list(selector(patient_id=patient.id))
+            assert "playback_metadata" in sessions[0].get_deferred_fields()
+            assert SingingSessionSummarySerializer(sessions, many=True).data[0]["id"] == str(session.id)
+    song.source_asset.owner_id = uuid4()
+    song.source_asset.save(update_fields=["owner_id"])
+    assert not songs_for_patient().filter(pk=song.id).exists()

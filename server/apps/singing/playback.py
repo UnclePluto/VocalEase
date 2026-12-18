@@ -1,11 +1,12 @@
 import json
+import math
 from django.conf import settings
 from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from apps.accounts.models import Role
 from apps.media.backends.local import LocalStorageBackend
 from apps.media.services import backend_for_asset
-from apps.songs.reference_pitch_services import asset_fingerprint, read_reference_pitch
+from apps.songs.reference_pitch_services import asset_fingerprint, reference_pitch_summaries
 from apps.songs.resources import validate_song_resource
 from apps.songs.services import SongStateConflict
 from .models import SingingSession
@@ -13,8 +14,19 @@ from .models import SingingSession
 
 def snapshot_playback(song):
     from apps.songs.alignment import current_alignment
-    reference = read_reference_pitch(song_id=song.id)
-    return dict(playback_alignment=current_alignment(song), playback_source_asset=song.source_asset, playback_accompaniment_asset=song.accompaniment_asset, playback_source_fingerprint=asset_fingerprint(song.source_asset), playback_accompaniment_fingerprint=asset_fingerprint(song.accompaniment_asset), reference_version_id=reference['version'] if reference['status']=='ready' else None)
+    reference = reference_pitch_summaries([song], ready_only=True)[song.id]
+    alignment = current_alignment(song)
+    if alignment and song.lyrics_asset_id:
+        alignment["lyrics_asset_id"] = str(song.lyrics_asset_id)
+        alignment["lyrics_fingerprint"] = asset_fingerprint(song.lyrics_asset)
+    return dict(
+        playback_alignment=alignment,
+        playback_source_asset=song.source_asset,
+        playback_accompaniment_asset=song.accompaniment_asset,
+        playback_source_fingerprint=asset_fingerprint(song.source_asset),
+        playback_accompaniment_fingerprint=asset_fingerprint(song.accompaniment_asset),
+        reference_version_id=reference["version"],
+    )
 
 
 def validate_playback_metadata(value: object, *, session: SingingSession) -> dict | None:
@@ -28,7 +40,7 @@ def validate_playback_metadata(value: object, *, session: SingingSession) -> dic
     except (TypeError, ValueError):
         invalid()
     keys={'schema_version','sample_rate','source_asset_id','accompaniment_asset_id','reference_version','anchors','mode_changes'}
-    if not isinstance(value,dict) or set(value)!=keys or type(value['schema_version']) is not int or value['schema_version']!=1 or type(value['sample_rate']) is not int or value['sample_rate'] not in (44100,48000):
+    if not isinstance(value,dict) or set(value)!=keys or type(value['schema_version']) is not int or value['schema_version'] not in (1,2) or type(value['sample_rate']) is not int or value['sample_rate'] not in (44100,48000):
         invalid()
     for name, bound in [('source_asset_id',session.playback_source_asset_id),('accompaniment_asset_id',session.playback_accompaniment_asset_id),('reference_version',session.reference_version_id)]:
         if value[name] != (str(bound) if bound else None):
@@ -40,7 +52,12 @@ def validate_playback_metadata(value: object, *, session: SingingSession) -> dic
     native_accompaniment = bound_alignment(session) is None
     max_duration_ms = 24 * 60 * 60 * 1000
     for anchor in anchors:
-        if not isinstance(anchor,dict) or set(anchor)!= {'recording_ms','song_ms','track','playing','segment'}:
+        base_keys={'recording_ms','song_ms','track','playing','segment'}
+        tuning_keys={'pitch_semitones','speed'} if value['schema_version']==2 else set()
+        if not isinstance(anchor,dict) or not base_keys<=set(anchor) or not set(anchor)<=base_keys|tuning_keys:
+            invalid()
+        shift=anchor.get('pitch_semitones',0);speed=anchor.get('speed',1)
+        if type(shift) is not int or not -6<=shift<=6 or type(speed) not in (int,float) or not .5<=speed<=2 or not math.isfinite(speed):
             invalid()
         if any(type(anchor[k]) is not int or anchor[k]<0 for k in ('recording_ms','song_ms','segment')) or type(anchor['playing']) is not bool or anchor['track'] not in ('source','accompaniment') or anchor['song_ms']>(max_duration_ms if native_accompaniment and anchor['track']=='accompaniment' else limit) or anchor['recording_ms']>max_duration_ms:
             invalid()
@@ -78,7 +95,19 @@ def playback_description(session):
     alignment=bound_alignment(session)
     preview_asset=accompaniment_preview_asset(session)
     preview_available=bool(preview_asset and preview_asset.status=='ready' and not preview_asset.deleted_at)
-    return {'alignment_verified':bool(alignment),'accompaniment_offset_ms':alignment['offset_ms'] if alignment else None,'source_asset_id':str(session.playback_source_asset_id) if session.playback_source_asset_id else None,'accompaniment_asset_id':str(session.playback_accompaniment_asset_id) if session.playback_accompaniment_asset_id else None,'reference_version':str(session.reference_version_id) if session.reference_version_id else None,'combined_available':bool(alignment and session.playback_accompaniment_asset_id and session.playback_metadata and session.playback_metadata.get('anchors')),'metadata':session.playback_metadata,'accompaniment_preview_available':preview_available,'accompaniment_preview_asset_id':str(preview_asset.id) if preview_available else None}
+    return {
+        "lyrics_fingerprint": alignment.get("lyrics_fingerprint") if alignment else None,
+        "alignment_verified": bool(alignment),
+        "accompaniment_offset_ms": alignment["offset_ms"] if alignment else None,
+        "source_asset_id": str(session.playback_source_asset_id) if session.playback_source_asset_id else None,
+        "accompaniment_asset_id": str(session.playback_accompaniment_asset_id) if session.playback_accompaniment_asset_id else None,
+        "reference_version": str(session.reference_version_id) if session.reference_version_id else None,
+        "combined_available": bool(alignment and session.playback_accompaniment_asset_id and session.playback_metadata
+                                   and session.playback_metadata.get("anchors")),
+        "metadata": session.playback_metadata,
+        "accompaniment_preview_available": preview_available,
+        "accompaniment_preview_asset_id": str(preview_asset.id) if preview_available else None,
+    }
 
 
 def authorize_session_song(*, actor, session_id, track, request_id, preview=False, expected_asset_id=None):

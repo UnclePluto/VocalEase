@@ -18,13 +18,15 @@ const session = { id: 'session-1', status: 'completed', score: 92, burp_count: 1
 const envelope = (data: unknown) => ({ code: 'ok', message: '', data, request_id: 'detail-ok' })
 
 describe('SingingDetailPage', () => {
-  it('展示明确的模拟指标，并以最近的主时钟采样值读取空序列安全降级', async () => {
+  it('隐藏模拟评分及事件，并以最近的主时钟采样值读取空序列安全降级', async () => {
     expect(nearestMetricSample([1, 2, 3], 1000, 2.4)).toBe(3)
     expect(nearestMetricSample([1, 2, 3], 1000, 1.6)).toBe(3)
     expect(nearestMetricSample([], 1000, 2.4)).toBeUndefined()
     render(<QueryClientProvider client={new QueryClient()}><SingingDetailContent session={session} /></QueryClientProvider>)
     expect(screen.getByText('模拟分析结果，不用于临床诊断或现场监测')).toBeInTheDocument()
-    expect(screen.getByText('嗳气次数')).toBeInTheDocument()
+    expect(screen.queryByText('综合得分')).not.toBeInTheDocument()
+    expect(screen.queryByText('92')).not.toBeInTheDocument()
+    expect(screen.getByText('已隐藏模拟得分和模拟事件')).toBeInTheDocument()
     expect(await screen.findByText(/缺少可播放的真实演唱录音/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '准备回放' })).not.toBeInTheDocument()
   })

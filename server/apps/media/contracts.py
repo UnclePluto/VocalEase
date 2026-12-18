@@ -20,12 +20,13 @@ MEDIA_TYPES: dict[str, frozenset[str]] = {
     "singing_video": frozenset({"video/mp4", "video/webm"}),
     "waveform": frozenset({"application/json"}),
     "export": frozenset({"text/csv", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}),
+    "app_package": frozenset({"application/vnd.android.package-archive"}),
 }
 PATIENT_MEDIA_TYPES = frozenset({"singing_audio", "singing_video"})
 OWNER_MEDIA_TYPES: dict[str, frozenset[str]] = {
     "patient": PATIENT_MEDIA_TYPES,
     "song": frozenset({"song_source", "song_accompaniment", "song_vocal", "lyrics"}),
-    "system": frozenset({"waveform", "song_accompaniment", "song_vocal", "lyrics"}),
+    "system": frozenset({"waveform", "song_accompaniment", "song_vocal", "lyrics", "app_package"}),
     "export": frozenset({"export"}),
 }
 BACKENDS = frozenset({"local", "qiniu"})
@@ -38,6 +39,8 @@ class StorageValidationError(ValueError):
 
 
 def max_size_for(media_type: str) -> int:
+    if media_type == "app_package":
+        return min(int(getattr(settings, "APP_PACKAGE_MAX_BYTES", 256 * MEBIBYTE)), 256 * MEBIBYTE)
     if media_type in {"song_source", "song_accompaniment", "song_vocal", "singing_audio"}:
         return min(int(getattr(settings, "MEDIA_AUDIO_MAX_BYTES", 50 * MEBIBYTE)), 50 * MEBIBYTE)
     if media_type == "singing_video":

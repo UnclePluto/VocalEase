@@ -107,6 +107,9 @@ textarea, select { font: inherit; }
 .route-loading { display: grid; min-height: 100vh; place-items: center; color: #667085; background: #fff; }
 
 .management-page { position: relative; min-width: 0; }
+.app-release-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+.app-release-heading h1 { margin: 0 0 8px; font-size: 24px; }
+.app-release-heading p { margin: 0; color: #667085; }
 .management-heading {
   height: 0;
   min-height: 0;
@@ -352,10 +355,34 @@ textarea, select { font: inherit; }
 .voice-board-metrics span {display:block;color:#91a3bb;font-size:13px;margin-bottom:8px;}
 .voice-board-metrics strong {font-size:20px;overflow-wrap:anywhere;}
 .voice-volume {color:#34d2cb;}.voice-pitch {color:#3e91ff;}.voice-snr {color:#aa65ee;}.voice-burps {color:#ffb713;}
-.voice-board-plots {display:grid;grid-template-columns:1fr 1fr;gap:16px;}
-.voice-board-plots>div {padding:14px;background:#111b2d;border-radius:8px;min-width:0;}
+.voice-board-plots,.voice-decorative-plots {display:grid;grid-template-columns:1fr 1fr;gap:16px;}
+.voice-board-plots>div,.voice-decorative-plots>div {padding:14px;background:#111b2d;border-radius:8px;min-width:0;}
 .voice-plot-title h3 {font-size:15px;margin:0 0 12px;color:#e5edf9;}.voice-plot-title span {color:#68829f;font-size:12px;}
-.voice-board-plots canvas {width:100%;height:auto;display:block;background:#0b1725;}
+.voice-board-plots canvas,.voice-decorative-plots canvas {width:100%;height:auto;display:block;background:#0b1725;}
+.voice-spectral-plots {grid-template-columns:1fr;}
+.voice-spectral-plots .voice-plot-title {flex-wrap:wrap;}
+.voice-spectral-plots .voice-plot-title h3 {margin-bottom:4px;}
+.voice-spectral-plots .patient-spectrum {height:220px;}
+.voice-spectral-plots .patient-spectrogram {height:300px;}
+.spectrum-legend {display:flex;flex-wrap:wrap;gap:16px;font-size:12px;margin:6px 0;}
+.spectrum-current {color:#f8dc74;}.spectrum-peak {color:#e66982;}
+.spectrogram-scale {display:flex;align-items:center;gap:10px;color:#91a3bb;font-size:11px;margin:10px 0 0 48px;}
+.spectrogram-scale i {height:8px;flex:1;border-radius:4px;background:linear-gradient(90deg,#091121,#1c264e,#5b2e7e,#c74789,#f69c5b,#ffeea2);}
+.spectrum-caption {color:#91a3bb;font-size:12px;line-height:1.6;margin:10px 0 0;}
+.voice-extra-views {margin-top:18px;}.voice-extra-views summary {color:#a9bdd9;font-size:13px;cursor:pointer;padding:8px 0;}.voice-extra-views[open] summary {margin-bottom:8px;}
 .singing-detail-toast {display:inline-flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px;}
 .spectrum-card [role=tab] {min-height:48px;cursor:pointer;}.spectrum-card [role=tab]:disabled{cursor:default;}
-@media(max-width:1000px){.voice-board-metrics{grid-template-columns:repeat(2,minmax(0,1fr));}.voice-board-plots{grid-template-columns:1fr;}}
+@media(max-width:1000px){.voice-board-metrics{grid-template-columns:repeat(2,minmax(0,1fr));}.voice-board-plots,.voice-decorative-plots{grid-template-columns:1fr;}}
+@media(max-width:600px){.live-voice-board{padding:14px;}.voice-plot-title span{font-size:11px;}.voice-spectral-plots>div{padding:10px;}}
+
+.alignment-audio { display: grid; grid-template-columns: repeat(auto-fit, minmax(215px, 1fr)); gap: 16px; }
+.alignment-audio audio { display: block; width: 100%; margin-top: 6px; }
+.alignment-markers { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.alignment-markers > span { min-width: 75px; text-align: right; font-variant-numeric: tabular-nums; }
+.phrase-feedback { margin-top: 16px; border-top: 1px solid #e2e9e7; padding-top: 14px; }
+.phrase-feedback h3 { margin: 0; font-size: 16px; }
+.phrase-feedback p { margin: 6px 0 12px; color: #52655f; font-size: 13px; }
+.phrase-feedback > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(154px, 1fr)); max-height: 220px; overflow-y: auto; gap: 8px; }
+.phrase-feedback button { display: grid; text-align: left; font-variant-numeric: tabular-nums; gap: 4px; border-radius: 12px; padding: 12px; color: #34554e; background: #f6f9f8; border: 1px solid #e2e9e7; cursor: pointer; }
+.phrase-feedback strong { font-size: 20px; color: #12694f; }
+.phrase-feedback button:hover, .phrase-feedback button[aria-current] { background: #e4f7ed; border-color: #279774; }

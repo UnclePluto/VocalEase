@@ -13,6 +13,7 @@ const PatientDataListPage = lazy(() => import('../features/singing/PatientDataLi
 const PatientDataPage = lazy(() => import('../features/singing/PatientDataPage').then((module) => ({ default: module.PatientDataPage })))
 const SingingDetailPage = lazy(() => import('../features/singing/SingingDetailPage').then((module) => ({ default: module.SingingDetailPage })))
 const AnalyticsPage = lazy(() => import('../features/analytics/AnalyticsPage').then((module) => ({ default: module.AnalyticsPage })))
+const AppReleasePage = lazy(() => import('../features/releases/AppReleasePage').then((module) => ({ default: module.AppReleasePage })))
 
 function Suspended({ children }: { children: ReactNode }) {
   return <Suspense fallback={<div className="route-loading" role="status">页面加载中</div>}>{children}</Suspense>
@@ -43,6 +44,7 @@ export const appRoutes: RouteObject[] = [
               { path: '/songs', element: <Suspended><SongListPage /></Suspended> },
               { path: '/patient-data', element: <PatientDataListPage /> },
               { path: '/analytics', element: <Suspended><AnalyticsPage /></Suspended> },
+              { path: '/app-releases', element: <Suspended><AppReleasePage /></Suspended> },
             ],
           },
         ],

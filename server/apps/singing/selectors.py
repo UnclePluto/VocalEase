@@ -5,15 +5,20 @@ from apps.analysis.models import AnalysisTask
 from .models import SessionMedia, SingingSession
 
 
-def sessions_for_patient(*, patient_id, created_from=None, created_to=None, include_media=False):
-    queryset = SingingSession.objects.filter(patient_id=patient_id).select_related(
+def _session_queryset(include_media):
+    if not include_media:
+        # 历史页使用快照。每条会话可能有 1 MB 播放锚点，只在详情页读取。
+        return SingingSession.objects.defer("playback_metadata", "playback_alignment")
+    return SingingSession.objects.select_related(
         "patient", "song", "song__accompaniment_asset", "playback_accompaniment_asset", "treatment_plan"
-    )
-    if include_media:
-        queryset = queryset.prefetch_related(Prefetch(
-            "media_bindings",
-            queryset=SessionMedia.objects.select_related("asset").order_by("media_type"),
-        ))
+    ).prefetch_related(Prefetch(
+        "media_bindings",
+        queryset=SessionMedia.objects.select_related("asset").order_by("media_type"),
+    ))
+
+
+def sessions_for_patient(*, patient_id, created_from=None, created_to=None, include_media=False):
+    queryset = _session_queryset(include_media).filter(patient_id=patient_id)
     if created_from:
         queryset = queryset.filter(created_at__date__gte=created_from)
     if created_to:
@@ -22,14 +27,7 @@ def sessions_for_patient(*, patient_id, created_from=None, created_to=None, incl
 
 
 def sessions_for_admin(*, patient_id=None, status="", created_from=None, created_to=None, include_media=False):
-    queryset = SingingSession.objects.select_related(
-        "patient", "song", "song__accompaniment_asset", "playback_accompaniment_asset", "treatment_plan"
-    )
-    if include_media:
-        queryset = queryset.prefetch_related(Prefetch(
-            "media_bindings",
-            queryset=SessionMedia.objects.select_related("asset").order_by("media_type"),
-        ))
+    queryset = _session_queryset(include_media)
     if patient_id:
         queryset = queryset.filter(patient_id=patient_id)
     if status:

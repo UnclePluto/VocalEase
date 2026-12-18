@@ -24,6 +24,7 @@ function NavLink({ to, label }: { to: string; label: string }) {
 }
 
 function Navigation() {
+  const isSystemAdmin = useAuthStore(state => state.user?.role === 'system_admin')
   const location = useLocation()
   const selectedKey = location.pathname.startsWith('/patients/') || location.pathname.startsWith('/singing/') ? '/patient-data' : location.pathname
   const items = useMemo<ItemType<MenuItemType>[]>(
@@ -40,8 +41,9 @@ function Navigation() {
       { key: '/songs', icon: <SoundOutlined />, label: <NavLink to="/songs" label="曲库管理" /> },
       { key: '/patient-data', icon: <BarChartOutlined />, label: <NavLink to="/patient-data" label="病人数据" /> },
       { key: '/analytics', icon: <DatabaseOutlined />, label: <NavLink to="/analytics" label="数据管理" /> },
+      ...(isSystemAdmin ? [{ key: '/app-releases', icon: <DatabaseOutlined />, label: <NavLink to="/app-releases" label="客户端版本" /> }] : []),
     ],
-    [],
+    [isSystemAdmin],
   )
   return (
     <Menu
@@ -71,6 +73,7 @@ function breadcrumbFor(pathname: string) {
   if (pathname.startsWith('/patients/') && pathname.endsWith('/data')) return ['病人数据', '患者详情']
   if (pathname.startsWith('/singing/')) return ['病人数据', '唱歌明细']
   if (pathname === '/analytics') return ['数据管理', '综合数据汇总']
+  if (pathname === '/app-releases') return ['客户端版本', '安装包发布']
   return ['首页', '医生管理']
 }
 

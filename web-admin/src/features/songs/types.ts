@@ -13,6 +13,10 @@ export type Song = {
   language: string
   duration_seconds: number
   source_asset: string | null
+  alignment_verified?: boolean
+  accompaniment_offset_ms?: number | null
+  alignment_source_fingerprint?: string
+  alignment_accompaniment_fingerprint?: string
   vocal_fingerprint?: string
   reference_pitch?: ReferencePitchStatus
   vocal_asset?: string | null

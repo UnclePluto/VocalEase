@@ -8,7 +8,7 @@ from apps.accounts.views import api_response
 from common.api.permissions import IsAdminNamespaceUser, MustChangePasswordPermission
 from common.api.schema import ApiEnvelopeSerializer
 
-from .resources import read_song_lyrics, update_song_resources
+from .resources import read_song_lyrics, read_versioned_lyrics, update_song_resources
 from .selectors import songs_for_admin
 from .serializers import SongReadSerializer, SongResourcesUpdateSerializer
 
@@ -40,6 +40,7 @@ class LyricLineSerializer(serializers.Serializer):
 
 class SongLyricsDataSerializer(serializers.Serializer):
     lines = LyricLineSerializer(many=True)
+    lyrics_fingerprint = serializers.CharField(required=False)
 
 
 class SongLyricsEnvelopeSerializer(ApiEnvelopeSerializer):
@@ -52,5 +53,7 @@ class PatientSongLyricsView(APIView):
     @extend_schema(responses={200: SongLyricsEnvelopeSerializer})
     def get(self, request, song_id):
         song = PatientSongDetailView().get_object(song_id)
-        lines = read_song_lyrics(song=song) if song.lyrics_asset_id else []
-        return api_response(data={"lines": lines}, request_id=request.request_id)
+        if not song.lyrics_asset_id:
+            return api_response(data={"lines": []}, request_id=request.request_id)
+        lines, version = read_versioned_lyrics(song=song)
+        return api_response(data={"lines": lines, "lyrics_fingerprint": version}, request_id=request.request_id)

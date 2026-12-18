@@ -21,7 +21,7 @@ from common.api.schema import ApiEnvelopeSerializer
 from apps.singing.schema import (
     PatientSongEnvelopeSerializer,
     PatientSongPageEnvelopeSerializer,
-    PrivateUrlEnvelopeSerializer,
+    SongPreviewEnvelopeSerializer,
 )
 
 from .models import Song
@@ -214,9 +214,9 @@ class PatientSongDetailView(APIView):
             from django.http import Http404
             raise Http404
         try:
-            validate_source_asset(song=song, asset=song.source_asset)
+            song.source_asset = validate_source_asset(song=song, asset=song.source_asset)
             from .resources import validate_singing_accompaniment
-            validate_singing_accompaniment(song=song)
+            song.accompaniment_asset = validate_singing_accompaniment(song=song)
         except SourceAssetInvalid:
             from django.http import Http404
             raise Http404
@@ -231,22 +231,35 @@ class PatientSongPreviewView(APIView):
     permission_classes = [PatientCatalogPermission, MustChangePasswordPermission]
 
     @extend_schema(
-        request=None, responses={200: PrivateUrlEnvelopeSerializer},
-        parameters=[OpenApiParameter("track", str, enum=["source", "accompaniment"], default="source")],
+        request=None, responses={200: SongPreviewEnvelopeSerializer},
+        parameters=[
+            OpenApiParameter("track", str, enum=["source", "accompaniment"], default="source"),
+            OpenApiParameter("include_accompaniment", bool, default=False),
+        ],
     )
     def post(self, request, song_id):
-        from .resources import preview_song_resource
+        from .services import _sign_verified_track
         track = request.query_params.get("track", "source")
         if track not in {"source", "accompaniment"}:
             raise ValidationError({"track": "不支持的音轨"})
-        serializer = SongPreviewSerializer(data={"track": track})
-        serializer.is_valid(raise_exception=True)
+        include_backing = request.query_params.get("include_accompaniment", "false")
+        if include_backing not in ("true", "false") or (include_backing == "true" and track != "source"):
+            raise ValidationError({"include_accompaniment": "仅原唱试听可同时申请伴奏"})
         from .alignment import current_alignment
         song=PatientSongDetailView().get_object(song_id)
         alignment=current_alignment(song)
-        private_url = preview_song_resource(
-            actor=request.user, request_id=request.request_id,
-            song=song,
-            track=serializer.validated_data["track"],
-        )
-        return api_response(data={"url": private_url.url, "expires_at": private_url.expires_at.isoformat(), "alignment_verified":bool(alignment), "accompaniment_offset_ms":alignment["offset_ms"] if alignment else None}, request_id=request.request_id)
+        # get_object 已在同一请求中核验两份回执，直接签发那一份资产，避免重复 stat。
+        def grant(asset):
+            private = _sign_verified_track(
+                actor=request.user, request_id=request.request_id, song=song, asset=asset,
+            )
+            return {
+                "url": private.url, "expires_at": private.expires_at.isoformat(),
+                "alignment_verified": bool(alignment),
+                "accompaniment_offset_ms": alignment["offset_ms"] if alignment else None,
+            }
+
+        data = grant(song.source_asset if track == "source" else song.accompaniment_asset)
+        if include_backing == "true":
+            data["accompaniment"] = grant(song.accompaniment_asset)
+        return api_response(data=data, request_id=request.request_id)

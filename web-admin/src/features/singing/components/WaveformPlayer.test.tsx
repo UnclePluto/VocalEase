@@ -11,6 +11,13 @@ import type { ReactElement } from 'react'
 const render = (ui: ReactElement) => renderRaw(ui, { wrapper: ({ children }) => <ConfigProvider theme={{ token: { motion: false } }}>{children}</ConfigProvider> })
 
 describe('WaveformPlayer', () => {
+  it('升降调演唱回看使用原始人声，避免叠加未升降调的伴奏', () => {
+    const tuned:PlaybackMetadata={...metadata,schema_version:2,anchors:metadata.anchors.map(anchor=>({...anchor,pitch_semitones:2}))}
+    render(<WaveformPlayer media={{mixed:{assetId:'audio',url:'/audio.mp3'},accompaniment:{assetId:'backing',url:'/backing.mp3'},metadata:tuned}} events={[]} waveFactory={()=>({addRegion:vi.fn(),destroy:vi.fn()})} />)
+    expect(screen.getByRole('tab',{name:'人声 + 伴奏'})).toBeDisabled()
+    expect(screen.getByRole('tab',{name:'人声'})).toHaveAttribute('aria-selected','true')
+    expect(screen.getByText('本次演唱调整过音调，回看播放原始人声。')).toBeInTheDocument()
+  })
   it('禁用未产出的分轨，为每个嗳气事件建立区域，且不伪造分轨', () => {
     const addRegion = vi.fn()
     render(<WaveformPlayer media={{ mixed: { assetId: 'audio', url: '/audio.mp3' } }} events={[12.4, 88.2]} waveFactory={() => ({ addRegion, destroy: vi.fn() })} />)

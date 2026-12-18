@@ -17,7 +17,12 @@ def decode_vocal(content: bytes, *, duration_ms: int) -> array.array:
         source = os.path.join(root, 'input'); target = os.path.join(root, 'pcm')
         with open(source, 'wb') as file:
             file.write(content)
-        subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', source, '-vn', '-ac', '1', '-ar', str(SAMPLE_RATE), '-t', str(duration_ms / 1000), '-f', 'f32le', '-fs', str(MAX_PCM_BYTES + 4), target], timeout=120, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        subprocess.run([
+            'ffmpeg', '-v', 'error', '-nostdin', '-y', '-xerror',
+            '-protocol_whitelist', 'file', '-format_whitelist', 'wav,flac,mp3,mov,matroska,webm,aac',
+            '-i', source, '-map', '0:a:0', '-vn', '-ac', '1', '-ar', str(SAMPLE_RATE),
+            '-t', str(duration_ms / 1000), '-f', 'f32le', '-fs', str(MAX_PCM_BYTES + 4), target,
+        ], timeout=120, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if os.path.getsize(target) > MAX_PCM_BYTES:
             raise ValueError('解码超过安全容量')
         pcm = array.array('f')
@@ -29,7 +34,7 @@ def decode_vocal(content: bytes, *, duration_ms: int) -> array.array:
         return pcm
 
 
-def extract_pitch_notes(pcm: Iterable[float], *, sample_rate: int, duration_ms: int) -> list[dict]:
+def extract_pitch_notes(pcm: Iterable[float], *, sample_rate: int, duration_ms: int, merge=True) -> list[dict]:
     frame_size, hop = round(sample_rate * .046), round(sample_rate * .02)
     values = iter(pcm); frame = []
     notes = []; position = 0
@@ -39,14 +44,19 @@ def extract_pitch_notes(pcm: Iterable[float], *, sample_rate: int, duration_ms: 
                 frame.append(next(values))
             except StopIteration:
                 return notes
-        rms = math.sqrt(sum(x*x for x in frame)/len(frame))
+        rms = math.sqrt(math.sumprod(frame, frame) / len(frame))
         note = None
         if math.isfinite(rms) and rms > .008:
             maximum = min(sample_rate // 65, frame_size // 2)
             length = frame_size - maximum
             cumulative = 0.; normalized = [1.]
+            # YIN 差分平方和 = 两段能量之和 - 2 × 互相关。固定左窗复用，
+            # 通过 sumprod 避免在 Python 中逐个样本循环，保留原有抽样步长。
+            fixed = frame[:length:2]
+            energy = math.sumprod(fixed, fixed)
             for lag in range(1, maximum + 1):
-                difference = sum((frame[i]-frame[i+lag])**2 for i in range(0, length, 2))
+                shifted = frame[lag:lag + length:2]
+                difference = max(0., energy + math.sumprod(shifted, shifted) - 2 * math.sumprod(fixed, shifted))
                 cumulative += difference
                 normalized.append(difference * lag / cumulative if cumulative > 0 else 1.)
             lag = max(2, sample_rate // 1000)
@@ -65,7 +75,7 @@ def extract_pitch_notes(pcm: Iterable[float], *, sample_rate: int, duration_ms: 
                 lag += 1
         start = round(position*1000/sample_rate); end = min(duration_ms, round((position+hop)*1000/sample_rate))
         if note and end > start:
-            if notes and notes[-1]['end_ms'] == start and abs(notes[-1]['midi_note']-note[0]) < .5:
+            if merge and notes and notes[-1]['end_ms'] == start and abs(notes[-1]['midi_note']-note[0]) < .5:
                 notes[-1]['end_ms'] = end
                 notes[-1]['confidence'] = min(notes[-1]['confidence'], note[1])
             else:

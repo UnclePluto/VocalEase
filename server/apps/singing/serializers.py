@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from drf_spectacular.utils import extend_schema_field
 
 from common.api.pagination import PaginationQuerySerializer
 
@@ -83,8 +84,34 @@ class SubmitSessionSerializer(serializers.Serializer):
     playback_metadata = serializers.JSONField(required=False, allow_null=True)
 
 
+class MusicPhraseSerializer(serializers.Serializer):
+    start_ms = serializers.IntegerField(min_value=0)
+    end_ms = serializers.IntegerField(min_value=1)
+    voiced_ms = serializers.IntegerField(min_value=1)
+    within_50_cents_percent = serializers.IntegerField(min_value=0, max_value=100)
+    median_cents = serializers.IntegerField()
+
+
+class MusicFeedbackSerializer(serializers.Serializer):
+    version = serializers.IntegerField(min_value=1, max_value=1)
+    source = serializers.CharField()
+    duration_ms = serializers.IntegerField(min_value=1)
+    phrases = MusicPhraseSerializer(many=True)
+
+
 class SingingSessionReadSerializer(SingingSessionSummarySerializer):
     playback = serializers.SerializerMethodField()
+    music_feedback = serializers.SerializerMethodField()
+
+    @extend_schema_field(MusicFeedbackSerializer(allow_null=True))
+    def get_music_feedback(self, obj):
+        if obj.status != SingingSession.Status.COMPLETED:
+            return None
+        for task in self._current_tasks(obj):
+            if task.task_type == "singing_audio_metrics" and task.status == "succeeded":
+                result = getattr(task, "analysis_result", None)
+                return result.music_feedback if result else None
+        return None
 
     def get_playback(self, obj) -> dict:
         from .playback import playback_description
@@ -96,7 +123,7 @@ class SingingSessionReadSerializer(SingingSessionSummarySerializer):
 
     class Meta(SingingSessionSummarySerializer.Meta):
         fields = SingingSessionSummarySerializer.Meta.fields + (
-            "media", "analysis_task_ids", "analysis_results", "playback",
+            "media", "analysis_task_ids", "analysis_results", "playback", "music_feedback",
         )
 
     @staticmethod
@@ -105,11 +132,12 @@ class SingingSessionReadSerializer(SingingSessionSummarySerializer):
         if prefetched is not None:
             return [task for task in prefetched if task.generation == obj.analysis_generation]
         from apps.analysis.models import AnalysisTask
-        return list(AnalysisTask.objects.filter(
+        obj.prefetched_analysis_tasks = list(AnalysisTask.objects.filter(
             target_type="singing_session",
             target_id=obj.id,
             generation=obj.analysis_generation,
         ).select_related("analysis_result").prefetch_related("time_series").order_by("task_type"))
+        return obj.prefetched_analysis_tasks
 
     def get_analysis_task_ids(self, obj):
         return [str(task.id) for task in self._current_tasks(obj)]

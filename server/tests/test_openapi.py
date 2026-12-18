@@ -113,6 +113,10 @@ def test_openapi_schema_and_docs_are_publicly_available():
     document = schema.json()
     paths = document["paths"]
     write_contract = {
+        ("/api/v1/admin/app-releases/", "post"): (True, {"201"}),
+        ("/api/v1/admin/app-releases/{release_id}/upload-grant/", "post"): (True, {"201"}),
+        ("/api/v1/admin/app-releases/{release_id}/publish/", "post"): (False, {"200"}),
+        ("/api/v1/admin/app-releases/{release_id}/withdraw/", "post"): (False, {"200"}),
         ("/api/v1/admin/songs/{song_id}/track-alignment/", "post"): (True, {"200"}),
         ("/api/v1/admin/songs/{song_id}/reference-pitch/", "post"): (True, {"200"}),
         ("/api/v1/admin/songs/{song_id}/reference-pitch/generate/", "post"): (True, {"202"}),
@@ -263,7 +267,10 @@ def test_openapi_schema_and_docs_are_publicly_available():
         document,
         response_schema(paths["/api/v1/patient/songs/{song_id}/preview/"]["post"], "200"),
     )
-    assert set(preview_data["properties"]) == {"url", "expires_at"}
+    assert set(preview_data["properties"]) == {
+        "url", "expires_at", "alignment_verified", "accompaniment_offset_ms", "accompaniment",
+    }
+    assert "accompaniment" not in preview_data["required"]
 
     create = paths["/api/v1/patient/singing-sessions/"]["post"]
     create_header = next(p for p in create["parameters"] if p["name"] == "Idempotency-Key")

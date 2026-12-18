@@ -69,6 +69,11 @@ def _mark_source_availability(*, song: Song | None, asset: MediaAsset, available
         "source_verified_etag": asset.etag if available else "",
         "source_verified_generation": asset.manifest_generation if available else "",
     }
+    # 每次仍校验存储回执。短时间内同一可信版本不再因并发歌词和预览请求反复写入歌曲行。
+    if (available and song.source_verified_at
+            and timedelta(0) <= values["source_verified_at"] - song.source_verified_at < timedelta(seconds=60)
+            and all(getattr(song, key) == value for key, value in values.items() if key != "source_verified_at")):
+        return
     Song.objects.filter(pk=song.id, source_asset_id=asset.id).update(**values)
     for key, value in values.items():
         setattr(song, key, value)
@@ -297,6 +302,11 @@ def preview_source(*, actor, request_id: str, song: Song):
     if song.deleted_at is not None or not song.source_asset_id:
         raise SourceAssetInvalid()
     asset = validate_source_asset(song=song, asset=song.source_asset)
+    return _sign_verified_track(actor=actor, request_id=request_id, song=song, asset=asset)
+
+
+def _sign_verified_track(*, actor, request_id: str, song: Song, asset: MediaAsset):
+    """仅在当前请求已校验对应音轨的资产归属和存储回执之后签发。"""
     backend = backend_for_asset(asset)
     if isinstance(backend, LocalStorageBackend):
         private_url = backend.create_private_url(asset.object_key, ttl_seconds=settings.MEDIA_PRIVATE_URL_TTL_SECONDS, asset_id=asset.id, expected_generation=asset.manifest_generation)

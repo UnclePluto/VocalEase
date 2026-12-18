@@ -131,3 +131,17 @@ export function generateSongReferencePitch(id: string, fingerprint: string, forc
     method: 'POST', body: JSON.stringify({ expected_fingerprint: fingerprint, force }),
   })
 }
+
+export type TrackAlignmentRequest = {
+  expected_source_fingerprint: string
+  expected_accompaniment_fingerprint: string
+  source_marker_ms: number
+  accompaniment_marker_ms: number
+  evidence: string
+}
+
+export function verifyTrackAlignment(id: string, body: TrackAlignmentRequest) {
+  return apiRequest<{ offset_ms: number }>(`/v1/admin/songs/${id}/track-alignment/`, {
+    method: 'POST', body: JSON.stringify(body),
+  })
+}

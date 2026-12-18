@@ -10,6 +10,8 @@ import type { ReactNode } from 'react'
 import { ApiError } from '../../../api/errors'
 import { createPlaybackClock, type PlaybackClock } from '../PlaybackClock'
 import type { AnalysisResult, PlaybackMetadata } from '../types'
+import { PhraseFeedback } from './PhraseFeedback'
+import { useTunedBacking } from './useTunedBacking'
 import { LiveVoiceBoard } from './LiveVoiceBoard'
 import { DetailToast } from './DetailToast'
 import type { PatientAudioFrame } from './PatientAudioAnalyser'
@@ -32,13 +34,15 @@ function failureOf(asset: Track, error: unknown): MediaFailure {
   return { asset, message: apiError?.message ?? source?.message ?? '媒体播放或授权失败，请重试', requestId: apiError?.requestId ?? (source as (Error & { requestId?: string }) | null)?.requestId }
 }
 
-export function WaveformPlayer({ media, events, waveFactory, visualizerFactory = createVisualizerAdapter, onRefreshMedia, onTime, children, analysisResult }: {
+export function WaveformPlayer({ media, musicFeedback, events, waveFactory, visualizerFactory = createVisualizerAdapter, onRefreshMedia, onTime, children, analysisResult }: {
+  musicFeedback?: import('../types').MusicFeedback | null
   media: PlayerMedia; events: number[]; waveFactory?: (container: HTMLElement) => WaveHandle; visualizerFactory?: () => VisualizerAdapter; onRefreshMedia?: (assetId: string) => Promise<string>; onTime?: (seconds: number) => void; children?: ReactNode; analysisResult?:AnalysisResult
 }) {
   const container = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const polar = useRef<HTMLCanvasElement>(null)
   const [audioFrame,setAudioFrame]=useState<PatientAudioFrame|null>(null)
+  const [spectrumResetKey,setSpectrumResetKey]=useState(0)
   const [seconds,setSeconds]=useState(0)
   const visualizer = useRef<VisualizerAdapter | null>(null)
   const audio = useRef<HTMLAudioElement>(null)
@@ -52,10 +56,9 @@ export function WaveformPlayer({ media, events, waveFactory, visualizerFactory =
   const activeAssetIds = useRef(new Set<string>())
   const refreshed = useRef(new Set<string>())
   const refreshGenerations = useRef(new Map<string, number>())
-  const canCombine=Boolean(media.accompaniment && (media.metadata || media.manualAccompaniment))
   const [playing, setPlaying] = useState(false)
   const [chosenTrack, setActiveTrack] = useState<TrackKey|null>(null)
-  const activeTrack:TrackKey = chosenTrack ?? (media.accompaniment && media.metadata ? 'combined' : 'patient')
+  const [selectedManualAsset, setSelectedManualAsset] = useState<string>()
   const [videoFailed, setVideoFailed] = useState(false)
   const [overrides, setOverrides] = useState<Record<string, string>>({})
   const [failure, setFailure] = useState<MediaFailure | null>(null)
@@ -68,7 +71,13 @@ export function WaveformPlayer({ media, events, waveFactory, visualizerFactory =
   const videoTrack = videoFailed ? undefined : media.video
   const selectedUrl = selectedTrack ? overrides[selectedTrack.assetId] ?? selectedTrack.url : ''
   const videoUrl = videoTrack ? overrides[videoTrack.assetId] ?? videoTrack.url : ''
-  const backingUrl = media.accompaniment ? overrides[media.accompaniment.assetId] ?? media.accompaniment.url : ''
+  const initialBackingUrl = media.accompaniment ? overrides[media.accompaniment.assetId] ?? media.accompaniment.url : ''
+
+  const prepared = useTunedBacking(initialBackingUrl, accompanimentAssetId, media.metadata, media.accompanimentOffsetMillis, media.manualAccompaniment)
+  const backingUrl = prepared.url
+  const canCombine = Boolean(backingUrl && (prepared.timeline || media.manualAccompaniment))
+  const permitted = !media.manualAccompaniment || selectedManualAsset === accompanimentAssetId
+  const activeTrack: TrackKey = canCombine && permitted ? chosenTrack ?? 'combined' : 'patient'
 
   useEffect(() => {
     activeAssetIds.current = new Set([mixedAssetId, videoAssetId, accompanimentAssetId].filter((assetId): assetId is string => Boolean(assetId)))
@@ -82,7 +91,7 @@ export function WaveformPlayer({ media, events, waveFactory, visualizerFactory =
     const created=createPlaybackClock(patient)
     clock.current=created
     const resume=resumeAt.current
-    const resetVisuals=()=>visualizer.current?.reset?.()
+    const resetVisuals=()=>{visualizer.current?.reset?.();setAudioFrame(null);setSpectrumResetKey(value=>value+1)}
     patient.addEventListener('seeked',resetVisuals)
     const restore=async()=>{
       if(clock.current!==created || resume.assetId!==selectedAssetId) return
@@ -114,9 +123,11 @@ export function WaveformPlayer({ media, events, waveFactory, visualizerFactory =
   useEffect(()=>clock.current?.subscribe(value=>{setSeconds(value);onTime?.(value)}),[onTime,selectedAssetId,selectedUrl])
 
   useEffect(()=>{
-    clock.current?.setFollowers(video.current,backing.current,media.metadata,media.manualAccompaniment ? 0 : media.accompanimentOffsetMillis,media.manualAccompaniment ? 0 : undefined)
-    clock.current?.setMode(modeRef.current)
-  },[selectedAssetId,selectedUrl,videoTrack?.assetId,videoUrl,backingUrl,media.metadata,media.accompanimentOffsetMillis,media.manualAccompaniment])
+    if (!permitted) clock.current?.setMode('patient')
+    if (backing.current && prepared.status === 'ready') backing.current.preservesPitch = true
+    clock.current?.setFollowers(video.current,backing.current,prepared.timeline,media.manualAccompaniment ? 0 : prepared.offset,media.manualAccompaniment ? 0 : undefined)
+    clock.current?.setMode(permitted ? modeRef.current : 'patient')
+  },[selectedAssetId,selectedUrl,videoTrack?.assetId,videoUrl,backingUrl,prepared.timeline,prepared.offset,prepared.status,media.manualAccompaniment,permitted])
 
   useEffect(() => {
     if (!container.current || !selectedAssetId || !audio.current) return
@@ -184,8 +195,9 @@ export function WaveformPlayer({ media, events, waveFactory, visualizerFactory =
 
   const selectTrack = (track: TrackKey) => {
     if (track==='combined' && !canCombine) return
+    setSelectedManualAsset(media.manualAccompaniment && track==='combined' ? accompanimentAssetId : undefined)
     modeRef.current=track
-    clock.current?.setMode(track)
+    if (permitted || track === 'patient') clock.current?.setMode(track)
     setActiveTrack(track)
   }
 
@@ -195,7 +207,7 @@ export function WaveformPlayer({ media, events, waveFactory, visualizerFactory =
       <div className="spectrum-card">
         <h2>声音波形</h2>
         <audio key={`${selectedTrack?.assetId}:${selectedUrl}`} ref={audio} crossOrigin="anonymous" src={selectedUrl} onPause={(event) => { if(audio.current===event.currentTarget){wanted.current=false;setPlaying(false); visualizer.current?.stop()} }} onEnded={() => { wanted.current=false;setPlaying(false); visualizer.current?.stop() }} onError={() => selectedTrack && void refresh(selectedTrack)} />
-        {media.accompaniment ? <audio ref={backing} crossOrigin="anonymous" src={backingUrl} onError={() => { selectTrack('patient'); void refresh(media.accompaniment!) }} /> : null}
+        {media.accompaniment && backingUrl ? <audio key={backingUrl} ref={backing} crossOrigin="anonymous" src={backingUrl} onError={() => { selectTrack('patient'); void refresh(media.accompaniment!) }} /> : null}
         <Space>
           <Button type="primary" shape="circle" aria-label={playing ? '暂停' : '播放'} icon={playing ? <PauseOutlined /> : <PlayCircleOutlined />} onClick={() => {
             if (playing) { wanted.current=false;clock.current?.pause(); visualizer.current?.stop(); setPlaying(false) } else void play()
@@ -206,9 +218,18 @@ export function WaveformPlayer({ media, events, waveFactory, visualizerFactory =
           <button role="tab" aria-selected={activeTrack === 'combined'} disabled={!canCombine} onClick={() => selectTrack('combined')}>人声 + 伴奏</button>
           <button role="tab" aria-selected={activeTrack === 'patient'} onClick={() => selectTrack('patient')}>人声</button>
         </div>
+        {prepared.status === 'loading' ? <span role="status">正在按录制音调准备伴奏，可先听人声。</span> : null}
+        {prepared.status === 'failed' ? <span>本次演唱调整过音调，回看播放原始人声。</span> : null}
+        {prepared.status === 'failed' && prepared.retryable && onRefreshMedia && media.accompaniment ?
+          <Button size="small" onClick={() => void refresh(media.accompaniment!, true)}>重试调音伴奏</Button> : null}
+        {prepared.status === 'ready' ? <span>伴奏已按录制音调和速度调整</span> : null}
         <div className="waveform-scroll"><div ref={container} className="waveform" /></div>
+        <PhraseFeedback feedback={musicFeedback} seconds={seconds} onSeek={time => {
+          clock.current?.seek(time)
+          if (!playing) void play()
+        }} />
       </div>
-      <LiveVoiceBoard frame={audioFrame} result={analysisResult} seconds={seconds} playing={playing} waveRef={canvas} polarRef={polar}/>
+      <LiveVoiceBoard frame={audioFrame} result={analysisResult} seconds={seconds} playing={playing} waveRef={canvas} polarRef={polar} resetKey={spectrumResetKey}/>
       {children}
     </div>
     <aside className="video-card">

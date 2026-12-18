@@ -54,6 +54,7 @@ INSTALLED_APPS = [
     "apps.analysis",
     "apps.singing",
     "apps.analytics",
+    "apps.app_releases",
 ]
 
 MIDDLEWARE = [

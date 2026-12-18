@@ -19,7 +19,11 @@ def songs_for_admin(*, keyword: str = "", genre: str = "", language: str = "", a
 
 
 def songs_for_patient(*, keyword: str = "", ordering: str = "-created_at"):
-    queryset = songs_for_admin(keyword=keyword, ordering=ordering)
+    # 保留曲轨过滤条件，只取患者列表字段，不加载四份完整的私有媒体回执。
+    queryset = songs_for_admin(keyword=keyword, ordering=ordering).select_related(None).only(
+        "id", "title", "artist", "genre", "language", "duration_seconds",
+        "analysis_status", "publication_status", "created_at",
+    )
     queryset = queryset.filter(
         accompaniment_asset__status="ready",
         accompaniment_asset__deleted_at__isnull=True,
@@ -35,6 +39,9 @@ def songs_for_patient(*, keyword: str = "", ordering: str = "-created_at"):
         source_verified_mime=F("source_asset__mime"),
         source_asset__status="ready",
         source_asset__deleted_at__isnull=True,
+        source_asset__owner_type="song",
+        source_asset__owner_id=F("id"),
+        source_asset__media_type="song_source",
     )
     return queryset.filter(
         Q(

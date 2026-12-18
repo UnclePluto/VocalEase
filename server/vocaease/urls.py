@@ -8,6 +8,7 @@ from apps.media.urls import admin_urlpatterns, patient_urlpatterns, public_urlpa
 from apps.songs.urls import admin_urlpatterns as admin_song_urlpatterns, patient_urlpatterns as patient_song_urlpatterns
 from apps.singing.urls import admin_urlpatterns as admin_singing_urlpatterns, patient_urlpatterns as patient_singing_urlpatterns
 from apps.singing.views import PatientMeView
+from apps.app_releases.urls import admin_urlpatterns as release_admin_urls, public_urlpatterns as release_public_urls
 
 urlpatterns = [
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
@@ -30,6 +31,8 @@ urlpatterns = [
     path("api/v1/admin/media/", include((admin_urlpatterns, "admin_media"), namespace="admin_media")),
     path("api/v1/media/", include((public_urlpatterns, "public_media"), namespace="public_media")),
     path("api/v1/admin/me/", AdminMeView.as_view(), name="admin-me"),
+    path("api/v1/admin/app-releases/", include(release_admin_urls)),
+    path("api/v1/app-updates/", include(release_public_urls)),
     path(
         "api/v1/admin/users/<uuid:user_id>/reset-password/",
         AdminResetPasswordView.as_view(),

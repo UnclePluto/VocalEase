@@ -59,3 +59,25 @@ def test_admin_song_exposes_reference_status():
     SongReferencePitch.objects.create(song=song,status='pending',input_fingerprint='')
     assert SongReadSerializer(song).data['reference_pitch']['status'] == 'pending'
     assert 'reference_pitch' not in PatientSongReadSerializer(song).data
+
+
+@pytest.mark.django_db
+def test_admin_page_batches_reference_summaries_and_preserves_current_fingerprint(django_assert_num_queries):
+    from apps.songs.models import SongReferencePitch
+    from apps.songs.selectors import songs_for_admin
+    from apps.songs.serializers import SongReadSerializer
+    songs = Song.objects.bulk_create([
+        Song(title=str(i), artist="a", genre="a", language="中文", duration_seconds=10)
+        for i in range(20)
+    ])
+    current = SongReferencePitch.objects.create(
+        song=songs[0], status="ready", input_fingerprint="", document=DOCUMENT,
+    )
+    SongReferencePitch.objects.create(song=songs[0], status="failed", input_fingerprint="old")
+    SongReferencePitch.objects.create(song=songs[1], status="pending", input_fingerprint="")
+    with django_assert_num_queries(2):
+        rows = SongReadSerializer(songs_for_admin()[:20], many=True).data
+    statuses = {row["title"]: row["reference_pitch"] for row in rows}
+    assert statuses["0"] == {"version": str(current.id), "status": "ready", "note_count": 1}
+    assert statuses["1"]["status"] == "pending"
+    assert statuses["2"]["status"] == "missing"

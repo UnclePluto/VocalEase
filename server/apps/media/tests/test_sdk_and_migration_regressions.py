@@ -15,6 +15,13 @@ from apps.doctors.services import create_doctor
 from apps.patients.services import create_patient
 
 from apps.media.backends.qiniu import QiniuStorageBackend
+from apps.media.tests.legacy_schema import prepare_before_release_management
+
+
+def _prepare_legacy_media_fixture():
+    # 仅为旧 schema 升级测试构造历史起点；生产回退屏障另有独立测试。
+    prepare_before_release_management()
+    MigrationRecorder(connection).record_unapplied("media", "0009_irreversible_schema_barrier")
 
 
 def test_qiniu_upload_token_is_produced_by_official_sdk_not_reimplemented(monkeypatch):
@@ -55,8 +62,7 @@ def test_media_migration_upgrades_legacy_qiniu_and_local_ready_assets_at_every_b
     SequenceCounter.objects.bulk_create([SequenceCounter(prefix="D"), SequenceCounter(prefix="P")], ignore_conflicts=True)
     doctor = create_doctor(name="迁移医生", gender="male", phone="13600000771", department="康复科", title="医师")
     current_patient = create_patient(name="迁移患者", gender="female", enrollment_age=30, phone="13500000771", doctor=doctor, start_date="2026-01-01", cycle_weeks=1)
-    MigrationRecorder(connection).record_unapplied("media", "0010_singing_experience_schema_barrier")
-    MigrationRecorder(connection).record_unapplied("media", "0009_irreversible_schema_barrier")
+    _prepare_legacy_media_fixture()
     executor = MigrationExecutor(connection)
     executor.migrate([("media", "0001_initial")])
     old_apps = executor.loader.project_state([("media", "0001_initial")]).apps
@@ -118,8 +124,7 @@ def test_media_migration_upgrades_real_0007_immutable_manifest_without_losing_re
     SequenceCounter.objects.bulk_create([SequenceCounter(prefix="D"), SequenceCounter(prefix="P")], ignore_conflicts=True)
     doctor = create_doctor(name="七版医生", gender="male", phone="13600000772", department="康复科", title="医师")
     patient_now = create_patient(name="七版患者", gender="female", enrollment_age=30, phone="13500000772", doctor=doctor, start_date="2026-01-01", cycle_weeks=1)
-    MigrationRecorder(connection).record_unapplied("media", "0010_singing_experience_schema_barrier")
-    MigrationRecorder(connection).record_unapplied("media", "0009_irreversible_schema_barrier")
+    _prepare_legacy_media_fixture()
     executor = MigrationExecutor(connection)
     executor.migrate([("media", "0007_media_type_constraint")])
     old_apps = executor.loader.project_state([("media", "0007_media_type_constraint")]).apps

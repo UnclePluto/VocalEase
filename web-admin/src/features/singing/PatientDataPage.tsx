@@ -93,10 +93,10 @@ export function PatientDataPage() {
             <span>统计口径：{metrics.data?.metric_version ?? '—'}</span>
             <span>已完成演唱：{metric?.completed_count ?? 0} 次</span>
             <span>累计时长：{totalDuration}</span>
-            <span>平均得分：{metric?.average_score ?? '—'}</span>
+            {!metric?.is_mock && <span>平均得分：{metric?.average_score ?? '—'}</span>}
             <span>治疗进度：{metric?.treatment_progress ? `${Number(metric.treatment_progress).toFixed(2)}%` : '—'}</span>
-            <span>得分趋势：{metric?.score_trend.has_enough_data ? `${metric.score_trend.direction === 'up' ? '上升' : metric.score_trend.direction === 'down' ? '下降' : '持平'} ${metric.score_trend.difference ?? ''}` : '数据不足'}</span>
-            <span>嗳气改善率：{metric?.burp_improvement ? `${(Number(metric.burp_improvement) * 100).toFixed(2)}%` : '—'}</span>
+            {!metric?.is_mock && <span>得分趋势：{metric?.score_trend.has_enough_data ? `${metric.score_trend.direction === 'up' ? '上升' : metric.score_trend.direction === 'down' ? '下降' : '持平'} ${metric.score_trend.difference ?? ''}` : '数据不足'}</span>}
+            {!metric?.is_mock && <span>嗳气改善率：{metric?.burp_improvement ? `${(Number(metric.burp_improvement) * 100).toFixed(2)}%` : '—'}</span>}
             {metric?.is_mock ? <span>模拟统计</span> : null}
         </div> : null}
       </div>
@@ -122,9 +122,9 @@ export function PatientDataPage() {
               { title: '序号', width: 90, render: (_value, _row, index) => (page - 1) * 10 + index + 1 },
               { title: '演唱日期', dataIndex: 'completed_at', width: 180, render: (value) => value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—' },
               { title: '歌曲名称', width: 220, render: (_value, row) => row.song.title ?? '—' },
-              { title: '得分', dataIndex: 'score', width: 150 },
+              { title: '得分', dataIndex: 'score', width: 150, render: (value, row) => row.is_mock ? '—' : value ?? '—' },
               { title: '演唱时长', dataIndex: 'duration_seconds', width: 120, render: (value) => typeof value === 'number' ? `${Math.floor(value / 60)}:${String(value % 60).padStart(2, '0')}` : '—' },
-              { title: '嗳气次数', dataIndex: 'burp_count', width: 110 },
+              { title: '嗳气次数', dataIndex: 'burp_count', width: 110, render: (value, row) => row.is_mock ? '—' : value ?? '—' },
               { title: '操作', width: 180, render: (_value, row) => <Button type="link" onClick={() => navigate(`/singing/${row.id}`, { state: { backTo: location.pathname + location.search, patientDataBackTo: backTo } })}>查看明细</Button> },
             ]}
           />

@@ -1,4 +1,5 @@
-import { songTimeAt } from './PlaybackTimeline'
+import { songTimeAt, recordedPlaybackSpeedAt } from './PlaybackTimeline'
+import { hasPitchChanges } from './TunedBacking'
 import type { PlaybackMetadata } from './types'
 export interface PlaybackClock {
   play(): Promise<void>
@@ -15,23 +16,61 @@ export function createPlaybackClock(audio: HTMLMediaElement, video?: HTMLMediaEl
   const listeners=new Set<(seconds:number)=>void>()
   let mode:'combined'|'patient'='patient', wanted=false, buffering=false, destroyed=false, raf=0
   let videoRunning=false,backingRunning=false,backingFailed=false,videoFailed=false
+  let unrenderedPitch=hasPitchChanges(metadata)
   if(video) video.muted=true
-  const stopFollowers=()=>{video?.pause();accompaniment?.pause();videoRunning=false;backingRunning=false}
-  const align=(media:HTMLMediaElement,seconds:number)=>{if(Math.abs(media.currentTime-seconds)>DRIFT_SECONDS) media.currentTime=seconds;media.playbackRate=audio.playbackRate}
-  const sync=()=>{
-    if(destroyed)return
-    const seconds=audio.currentTime||0
-    if(video){align(video,seconds);if(wanted&&!buffering&&!videoRunning&&!videoFailed){videoRunning=true;void video.play().catch(()=>{videoFailed=true;videoRunning=false})}}
-    const song=metadata? songTimeAt(seconds,metadata):manualOffsetMillis!==undefined ? {seconds:seconds+manualOffsetMillis/1000,playing:true}:null
-    if(accompaniment){
-      const follower=accompaniment
-      const backingSeconds=song ? song.seconds+offsetMillis/1000 : null
-      if(backingSeconds!==null && backingSeconds>=0) align(accompaniment,backingSeconds)
-      if(mode==='combined'&&wanted&&!buffering&&song?.playing&&backingSeconds!==null&&backingSeconds>=0&&!backingFailed){
-        if(!backingRunning){backingRunning=true;void accompaniment.play().catch(()=>{backingRunning=false;backingFailed=true;follower.dispatchEvent(new Event('error'))})}
-      }else if(backingRunning){accompaniment.pause();backingRunning=false}
+  // pause() 可能在先前的 play() Promise 完成前到达。只接受当前播放请求的错误。
+  let backingGeneration = 0, videoGeneration = 0
+  const stopBacking = () => {
+    backingGeneration++
+    backingRunning = false
+    accompaniment?.pause()
+  }
+  const stopFollowers = () => {
+    videoGeneration++
+    videoRunning = false
+    video?.pause()
+    stopBacking()
+  }
+  const align = (media: HTMLMediaElement, seconds: number, rate = audio.playbackRate) => {
+    const rateChanged = Math.abs(media.playbackRate - rate) > .000001
+    if (Math.abs(media.currentTime - seconds) > (rateChanged ? .02 : DRIFT_SECONDS)) media.currentTime = seconds
+    if (rateChanged) media.playbackRate = rate
+  }
+  const sync = () => {
+    if (destroyed) return
+    const seconds = audio.currentTime || 0
+    if (video) {
+      align(video, seconds)
+      if (wanted && !buffering && !videoRunning && !videoFailed) {
+        videoRunning = true
+        const generation = ++videoGeneration
+        void video.play().catch(() => {
+          if (generation !== videoGeneration) return
+          videoFailed = true
+          videoRunning = false
+        })
+      }
     }
-    listeners.forEach(listener=>listener(seconds))
+    if (accompaniment && mode === 'combined' && !unrenderedPitch && !backingFailed) {
+      const follower = accompaniment
+      const song = metadata ? songTimeAt(seconds, metadata) : manualOffsetMillis !== undefined ?
+        { seconds: seconds + manualOffsetMillis / 1000, playing: true } : null
+      const backingSeconds = song ? song.seconds + offsetMillis / 1000 : -1
+      if (backingSeconds >= 0) align(follower, backingSeconds, audio.playbackRate * recordedPlaybackSpeedAt(seconds, metadata))
+      if (wanted && !buffering && song?.playing && backingSeconds >= 0) {
+        if (!backingRunning) {
+          backingRunning = true
+          const generation = ++backingGeneration
+          void follower.play().catch(() => {
+            if (generation !== backingGeneration) return
+            backingRunning = false
+            backingFailed = true
+            follower.dispatchEvent(new Event('error'))
+          })
+        }
+      } else if (backingRunning) stopBacking()
+    } else if (backingRunning) stopBacking()
+    listeners.forEach(listener => listener(seconds))
   }
   const tick=()=>{raf=0;if(!wanted||destroyed)return;sync();raf=requestAnimationFrame(tick)}
   const startLoop=()=>{if(!raf&&!destroyed&&wanted)raf=requestAnimationFrame(tick)}
@@ -49,6 +88,7 @@ export function createPlaybackClock(audio: HTMLMediaElement, video?: HTMLMediaEl
     seek(seconds){audio.currentTime=Math.max(0,seconds);sync()},
     setFollowers(nextVideo,nextBacking,nextMetadata,nextOffset=0,nextManualOffset){
       stopFollowers();video=nextVideo;accompaniment=nextBacking;metadata=nextMetadata;offsetMillis=nextOffset;manualOffsetMillis=nextManualOffset
+      unrenderedPitch=hasPitchChanges(metadata)
       videoFailed=false;backingFailed=false
       if(video) video.muted=true
       sync()

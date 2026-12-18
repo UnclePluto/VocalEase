@@ -95,4 +95,7 @@ class AnalysisResult(models.Model):
     protocol_version = models.CharField(max_length=16)
     is_mock = models.BooleanField(default=False)
     payload = models.JSONField(default=dict)
+    # 仅来自可信录音的独立观测。payload / is_mock 继续描述原有模拟协议。
+    recording_duration_ms = models.PositiveIntegerField(null=True, blank=True)
+    music_feedback = models.JSONField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

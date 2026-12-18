@@ -39,20 +39,27 @@ function usePrivateMedia(session: SingingSession) {
     gcTime: 0,
     queryFn: ({ signal }) => getPrivateMediaUrl(videoBinding!.asset_id, signal),
   })
-  const accompanimentId=session.playback?.combined_available ? session.playback.accompaniment_asset_id : session.playback?.accompaniment_preview_asset_id
-  const previewId=session.playback?.combined_available ? undefined : accompanimentId ?? undefined
+  const shifted = session.playback?.metadata?.anchors.some(anchor => anchor.pitch_semitones || (anchor.speed ?? 1) !== 1)
+  const binding = session.playback
+  const verified = binding?.combined_available && binding.alignment_verified && Number.isSafeInteger(binding.accompaniment_offset_ms)
+    && !!binding.metadata?.anchors?.length && binding.metadata.source_asset_id === binding.source_asset_id
+    && binding.metadata.accompaniment_asset_id === binding.accompaniment_asset_id
+  const accompanimentId = verified ? session.playback?.accompaniment_asset_id : shifted ? null : session.playback?.accompaniment_preview_asset_id
+  const previewId=verified ? undefined : accompanimentId ?? undefined
   const accompaniment=useQuery({
     queryKey:['singing-private-url',authEpoch,session.id,'accompaniment',accompanimentId,previewId],
-    enabled:Boolean(accompanimentId && (session.playback?.combined_available || session.playback?.accompaniment_preview_available)),retry:false,staleTime:0,gcTime:0,
+    enabled:Boolean(accompanimentId && (verified || session.playback?.accompaniment_preview_available)),retry:false,staleTime:0,gcTime:0,
     queryFn:async({signal})=>{const grant=await getSessionAccompanimentUrl(session.id,signal,previewId);if(grant.asset_id!==accompanimentId)throw new Error('会话伴奏资产不匹配');return grant},
   })
-  return { audio, audioBinding, video, videoBinding, accompaniment, accompanimentId, previewId }
+  return { audio, audioBinding, video, videoBinding, accompaniment, accompanimentId, previewId, verified }
 }
 
 export function SingingDetailContent({ session, onBack }: { session: SingingSession; onBack?:()=>void }) {
   const sessionFence = useRef(session.id)
   useEffect(() => { sessionFence.current = session.id }, [session.id])
-  const source = audioResult(session)
+  const result = audioResult(session)
+  const simulated = session.is_mock || result?.is_mock === true
+  const source = simulated ? undefined : result
   const events = useMemo(()=>source?.payload?.burp_events ?? [],[source])
   const urls = usePrivateMedia(session)
   const currentMedia: PlayerMedia = {
@@ -60,9 +67,9 @@ export function SingingDetailContent({ session, onBack }: { session: SingingSess
     video: urls.videoBinding && urls.video.data ? { assetId: urls.videoBinding.asset_id, url: urls.video.data.url } : undefined,
     videoExpected: Boolean(urls.videoBinding),
     accompaniment: urls.accompaniment.data ? {assetId:urls.accompaniment.data.asset_id,url:urls.accompaniment.data.url}:undefined,
-    metadata: session.playback?.combined_available ? session.playback.metadata : null,
+    metadata: urls.verified ? session.playback?.metadata : null,
     manualAccompaniment: Boolean(urls.previewId),
-    accompanimentOffsetMillis:session.playback?.accompaniment_offset_ms ?? 0,
+    accompanimentOffsetMillis:urls.verified ? session.playback?.accompaniment_offset_ms ?? 0 : 0,
 
   }
   const refreshMedia = async (assetId: string) => {
@@ -76,23 +83,22 @@ export function SingingDetailContent({ session, onBack }: { session: SingingSess
   }
   const analysisFailed = session.analysis_results.find((result) => result.status === 'failed')
   return <DetailToastProvider><section className="management-page singing-detail-page" aria-labelledby="singing-detail-title">
-    <div className="management-heading"><div><h1 id="singing-detail-title">演唱明细</h1><p>模拟分析结果，不用于临床诊断或现场监测</p></div></div>
+    <div className="management-heading"><div><h1 id="singing-detail-title">演唱明细</h1><p>{simulated ? '模拟分析结果，不用于临床诊断或现场监测' : '音乐反馈仅供演唱练习参考'}</p></div></div>
     <div className="singing-summary-card">
       <Button type="text" className="singing-back" icon={<ArrowLeftOutlined />} aria-label="返回" onClick={onBack} />
       <div className="singing-summary-copy">
         <h2>{session.song.title ?? '—'} — {session.patient.name ?? '—'} ({session.patient.medical_record_no ?? '—'})</h2>
-        <p>演唱时间：{session.completed_at ?? session.created_at ?? '—'} · 演唱时长 {session.duration_seconds === null ? '—' : `${session.duration_seconds} 秒`} · 嗳气 {session.burp_count ?? '—'} 次</p>
-        <span className="visually-hidden">嗳气次数</span>
-        <small>模拟分析结果 · 不作为临床依据</small>
+        <p>演唱时间：{session.completed_at ?? session.created_at ?? '—'} · 演唱时长 {session.duration_seconds === null ? '—' : `${session.duration_seconds} 秒`}{!simulated && session.burp_count !== null ? ` · 嗳气 ${session.burp_count} 次` : null}</p>
+        {simulated && <small>已隐藏模拟得分和模拟事件</small>}
       </div>
-      <div className="singing-score"><strong>{session.score ?? '—'}</strong><span>综合得分</span></div>
+      {!simulated && session.score !== null && <div className="singing-score"><strong>{session.score}</strong><span>综合得分</span></div>}
     </div>
     <div className="singing-detail-content">
-      <DetailToast type="warning" text={analysisFailed ? `模拟分析任务失败，以下指标可能没有结果。${analysisFailed.error_summary || analysisFailed.error_code || ''}` : undefined} />
+      <DetailToast type="warning" text={analysisFailed ? `分析任务失败，以下指标可能没有结果。${analysisFailed.error_summary || analysisFailed.error_code || ''}` : undefined} />
       <DetailToast text={urls.audio.isError ? messageFor(urls.audio.error, '媒体授权失败，请重试') : undefined} requestId={requestIdFor(urls.audio.error)} retryLabel="重试媒体授权" onRetry={() => void urls.audio.refetch()} />
       <DetailToast type="warning" text={urls.accompaniment.isError ? messageFor(urls.accompaniment.error, '伴奏授权失败，患者人声仍可播放') : undefined} requestId={requestIdFor(urls.accompaniment.error)} retryLabel="重试伴奏授权" onRetry={() => void urls.accompaniment.refetch()} />
       <DetailToast type="warning" text={urls.video.isError ? messageFor(urls.video.error, '录像授权失败，音频仍可播放') : undefined} requestId={requestIdFor(urls.video.error)} retryLabel="重试录像授权" onRetry={() => void urls.video.refetch()} />
-      {(!urls.audio.isError && (!urls.audioBinding || !urls.audio.isPending)) ? <WaveformPlayer key={`${session.id}:${currentMedia.patientAudio?.assetId ?? 'none'}`} media={currentMedia} events={events} analysisResult={source} onRefreshMedia={refreshMedia} /> : null}
+      {(!urls.audio.isError && (!urls.audioBinding || !urls.audio.isPending)) ? <WaveformPlayer key={`${session.id}:${currentMedia.patientAudio?.assetId ?? 'none'}`} media={currentMedia} musicFeedback={session.music_feedback} events={events} analysisResult={source} onRefreshMedia={refreshMedia} /> : null}
     </div>
   </section></DetailToastProvider>
 }

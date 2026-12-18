@@ -116,8 +116,14 @@ def preview_song_resource(*, actor, request_id: str, song: Song, track: str):
 
 
 def read_song_lyrics(*, song: Song) -> list[dict]:
+    return read_versioned_lyrics(song=song)[0]
+
+
+def read_versioned_lyrics(*, song: Song) -> tuple[list[dict], str]:
+    from .reference_pitch_services import asset_fingerprint
+
     if not song.lyrics_asset_id:
         from django.http import Http404
         raise Http404
-    _, lines = _validated_song_resource(song_id=song.id, asset_id=song.lyrics_asset_id, media_type="lyrics")
-    return lines or []
+    asset, lines = _validated_song_resource(song_id=song.id, asset_id=song.lyrics_asset_id, media_type="lyrics")
+    return lines or [], asset_fingerprint(asset)

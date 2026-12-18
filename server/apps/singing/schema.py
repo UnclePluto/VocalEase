@@ -78,6 +78,19 @@ class PrivateUrlEnvelopeSerializer(ApiEnvelopeSerializer):
     data = PrivateUrlDataSerializer()
 
 
+class PreviewTrackSerializer(PrivateUrlDataSerializer):
+    alignment_verified = serializers.BooleanField()
+    accompaniment_offset_ms = serializers.IntegerField(allow_null=True)
+
+
+class SongPreviewDataSerializer(PreviewTrackSerializer):
+    accompaniment = PreviewTrackSerializer(required=False)
+
+
+class SongPreviewEnvelopeSerializer(ApiEnvelopeSerializer):
+    data = SongPreviewDataSerializer()
+
+
 class AnalysisTimeSeriesDataSerializer(serializers.Serializer):
     sample_interval_ms = serializers.IntegerField(min_value=1)
     values = serializers.ListField(child=serializers.FloatField())

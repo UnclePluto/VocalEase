@@ -19,6 +19,7 @@ from apps.songs.models import Song
 from apps.songs.services import SourceAssetInvalid, SourceVerificationTemporary, source_receipt_fingerprint, validate_source_asset
 
 from .models import AnalysisTimeSeries, SessionMedia, SingingSession
+from .music import RecordingObservation, observe_recording, recorded_seconds
 
 
 logger = logging.getLogger(__name__)
@@ -129,9 +130,9 @@ def create_session(
         except MediaAsset.DoesNotExist as exc:
             raise ValidationError({"song_id": "歌曲不存在或当前不可用"}, code="song_unavailable") from exc
         try:
-            validate_source_asset(song=song, asset=source_asset)
+            song.source_asset = validate_source_asset(song=song, asset=source_asset)
             from apps.songs.resources import validate_singing_accompaniment
-            validate_singing_accompaniment(song=song)
+            song.accompaniment_asset = validate_singing_accompaniment(song=song)
         except SourceVerificationTemporary:
             raise
         except SourceAssetInvalid:
@@ -600,10 +601,10 @@ def _validate_singing_claim(claim):
         )
         if not valid:
             raise PermanentAnalysisError("演唱分析任务租约或媒体快照已失效")
-        return task
+        return session, task
 
 
-def finalize_singing_success(task_id: UUID, claim_token: UUID, payload):
+def finalize_singing_success(task_id: UUID, claim_token: UUID, payload, *, observation=RecordingObservation()):
     from apps.analysis.executors import resolve_executor
     from apps.analysis.contracts import AnalysisProtocolError
     with transaction.atomic():
@@ -627,6 +628,8 @@ def finalize_singing_success(task_id: UUID, claim_token: UUID, payload):
                 "protocol_version": parsed.protocol_version,
                 "is_mock": parsed.is_mock,
                 "payload": stored_payload,
+                "recording_duration_ms": observation.duration_ms,
+                "music_feedback": observation.feedback,
             },
         )
         AnalysisTimeSeries.objects.filter(task=task).delete()
@@ -655,11 +658,11 @@ def finalize_singing_success(task_id: UUID, claim_token: UUID, payload):
                 task__target_id=session.id,
                 task__task_type=AnalysisTask.TaskType.SINGING_AUDIO_METRICS,
                 task__generation=session.analysis_generation,
-            ).payload
+            )
             session.status = SingingSession.Status.COMPLETED
-            session.score = audio_result["score"]
-            session.burp_count = len(audio_result["burp_events"])
-            session.duration_seconds = int(session.song_snapshot["duration_seconds"])
+            session.score = audio_result.payload["score"]
+            session.burp_count = len(audio_result.payload["burp_events"])
+            session.duration_seconds = recorded_seconds(session, audio_result.recording_duration_ms)
             session.is_mock = True
             session.completed_at = timezone.now()
             session.save(update_fields=[
@@ -715,11 +718,18 @@ def run_singing_analysis(task_id: UUID):
     context = ExecutionContext(claim.task_id, claim.claim_token)
     try:
         with LeaseGuard(context):
-            task = _validate_singing_claim(claim)
+            session, task = _validate_singing_claim(claim)
+            observation = RecordingObservation()
+            if task.task_type == AnalysisTask.TaskType.SINGING_AUDIO_METRICS:
+                observation = observe_recording(session, task)
+                # 仅调整本次内存中的模拟器输入，落库快照仍用于校验任务身份及回执。
+                task.input_snapshot = {
+                    **task.input_snapshot, "duration_seconds": recorded_seconds(session, observation.duration_ms),
+                }
             payload = resolve_executor(task.task_type, task.executor, task.protocol_version).factory().execute(task, context=context)
         if context.cancelled:
             return AnalysisTask.objects.get(pk=task_id)
-        return finalize_singing_success(task.id, claim.claim_token, payload)
+        return finalize_singing_success(task.id, claim.claim_token, payload, observation=observation)
     except TransientAnalysisError as exc:
         outcome = handle_singing_transient(claim.task_id, claim.claim_token)
         raise AnalysisRetryRequested(should_retry=outcome.should_retry) from exc

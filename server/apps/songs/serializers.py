@@ -20,12 +20,33 @@ class SongWriteSerializer(serializers.Serializer):
     auto_analyze = serializers.BooleanField(required=False, default=False, write_only=True)
 
 
+class AdminSongListSerializer(serializers.ListSerializer):
+    def to_representation(self, data):
+        from .reference_pitch_services import reference_pitch_summaries
+        songs = list(data)
+        self.pitch_summaries = reference_pitch_summaries(songs)
+        return super().to_representation(songs)
+
+
 class SongReadSerializer(serializers.ModelSerializer):
     reference_pitch = serializers.SerializerMethodField()
 
     def get_reference_pitch(self, song):
+        if isinstance(self.parent, AdminSongListSerializer):
+            return self.parent.pitch_summaries[song.id]
         from .reference_pitch_services import reference_pitch_status
         return reference_pitch_status(song)
+
+    alignment_verified = serializers.SerializerMethodField()
+    accompaniment_offset_ms = serializers.SerializerMethodField()
+
+    def get_alignment_verified(self, song):
+        return self.get_accompaniment_offset_ms(song) is not None
+
+    def get_accompaniment_offset_ms(self, song):
+        from .alignment import current_alignment
+        alignment = current_alignment(song)
+        return alignment["offset_ms"] if alignment else None
 
     alignment_source_fingerprint = serializers.SerializerMethodField()
     alignment_accompaniment_fingerprint = serializers.SerializerMethodField()
@@ -53,11 +74,13 @@ class SongReadSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Song
-        fields = ("id", "title", "artist", "genre", "language", "duration_seconds", "source_asset", "vocal_asset", "accompaniment_asset", "lyrics_asset", "ingestion_mode", "artifacts", "source_receipt_fingerprint", "vocal_fingerprint", "reference_pitch", "playback_alignment", "alignment_source_fingerprint", "alignment_accompaniment_fingerprint", "analysis_status", "publication_status", "uploaded_at")
+        list_serializer_class = AdminSongListSerializer
+        fields = ("id", "title", "artist", "genre", "language", "duration_seconds", "source_asset", "vocal_asset", "accompaniment_asset", "lyrics_asset", "ingestion_mode", "artifacts", "source_receipt_fingerprint", "vocal_fingerprint", "reference_pitch", "playback_alignment", "alignment_source_fingerprint", "alignment_accompaniment_fingerprint", "alignment_verified", "accompaniment_offset_ms", "analysis_status", "publication_status", "uploaded_at")
 
 
 class PatientSongReadSerializer(SongReadSerializer):
     class Meta(SongReadSerializer.Meta):
+        list_serializer_class = serializers.ListSerializer
         fields = ("id", "title", "artist", "genre", "language", "duration_seconds", "analysis_status", "publication_status", "uploaded_at")
 
 
