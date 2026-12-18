@@ -2,7 +2,9 @@ package com.vocaease.patient.feature.profile
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.assertHasClickAction
@@ -16,6 +18,8 @@ import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.vocaease.patient.feature.history.HistoryItem
+import com.vocaease.patient.feature.history.HistoryStatus
 import com.vocaease.patient.ui.theme.VocaEaseTheme
 import org.junit.Rule
 import org.junit.Test
@@ -55,7 +59,36 @@ class ProfileScreenTest {
         composeRule.onNodeWithText("治疗计划").assertIsDisplayed()
         composeRule.onNodeWithText("待上传记录").assertIsDisplayed()
         composeRule.onNodeWithText("2 条待处理").assertIsDisplayed()
-        composeRule.onNodeWithText("设置").assertIsDisplayed()
+        composeRule.onAllNodesWithText("演唱与治疗").assertCountEquals(1)
+        composeRule.onNodeWithContentDescription("设置").assertIsDisplayed()
+        composeRule.onNodeWithText("设置").assertDoesNotExist()
+    }
+
+    @Test
+    fun 有历史时单列近期演唱并保留全部入口和一个治疗分组() {
+        var opened = 0
+        composeRule.setContent {
+            VocaEaseTheme {
+                ProfileScreen(
+                    state = ProfileUiState(patientName = "Voca", patientStatus = ProfilePatientStatus.CONTENT),
+                    historyItems = listOf(
+                        HistoryItem("s1", null, "小幸运", "田馥甄", 265, HistoryStatus.COMPLETED, "91", 1, 4),
+                    ),
+                    onHistoryClick = { opened++ },
+                    onTreatmentPlanClick = {},
+                    onPendingUploadsClick = {},
+                    onSettingsClick = {},
+                    onRetry = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("演唱历史").assertIsDisplayed()
+        composeRule.onNodeWithText("小幸运").assertIsDisplayed()
+        composeRule.onNodeWithText("查看全部记录").assertDoesNotExist()
+        composeRule.onAllNodesWithText("演唱与治疗").assertCountEquals(1)
+        composeRule.onNodeWithText("全部").performClick()
+        composeRule.runOnIdle { assertEquals(1, opened) }
     }
 
     @Test

@@ -37,6 +37,7 @@ class DualTrackPreviewSession(
     private val closed = AtomicBoolean()
     private val positionFloor = AtomicLong()
     private val switchGeneration = AtomicLong()
+    private val switching = AtomicLong()
     private val preparationFailure = MutableStateFlow<PreviewState.Error?>(null)
     private val mode = MutableStateFlow(SongPlaybackMode.ORIGINAL)
     override val activeMode = mode.asStateFlow()
@@ -112,10 +113,11 @@ class DualTrackPreviewSession(
             }
             synchronization?.cancel()
             synchronization = scope.launch {
+                val alignment = BackgroundAlignment()
                 while (isActive) {
-                    delay(100)
+                    delay(ALIGNMENT_INTERVAL_MS)
                     operations.withLock {
-                        if (track(mode.value).session.state.value == PreviewState.Playing) alignInactiveTrack()
+                        alignInactiveTrack(alignment)
                     }
                 }
             }
@@ -148,6 +150,7 @@ class DualTrackPreviewSession(
 
     private fun invalidateSwitch(): Long {
         val generation = switchGeneration.incrementAndGet()
+        switching.set(0)
         applyVolumes()
         return generation
     }
@@ -158,6 +161,7 @@ class DualTrackPreviewSession(
             if (closed.get()) return@withContext false
             val next = invalidateSwitch()
             if (selected.value == mode) return@withContext true
+            switching.set(next)
             next
         }
         val target = track(mode).session
@@ -194,6 +198,7 @@ class DualTrackPreviewSession(
             } == true
         } finally {
             // 只有本次请求还持有音量控制权时才能复位，避免覆盖随后点击的新模式。
+            switching.compareAndSet(generation, 0)
             if (!closed.get() && generation == switchGeneration.get()) applyVolumes()
         }
     }
@@ -238,12 +243,57 @@ class DualTrackPreviewSession(
         }
     }
 
-    private fun alignInactiveTrack() {
+    private fun alignInactiveTrack(background: BackgroundAlignment? = null) {
         val active = track(mode.value)
         val inactive = otherTrack()
+        if (background != null && (
+                switching.get() != 0L || active.session.state.value != PreviewState.Playing ||
+                    inactive.session.state.value != PreviewState.Playing
+            )
+        ) {
+            background.shouldSeek(null)
+            return
+        }
         if (!ready(inactive.session.state.value)) return
         val difference = active.session.currentPositionMillis - inactive.session.currentPositionMillis
-        if (abs(difference) > 80) inactive.engine.seekTo((inactive.engine.currentPositionMillis + difference).coerceAtLeast(0))
+        // 点击切换仍按歌曲时间立即对齐。将差值加到媒体物理位置，保留伴奏校准偏移。
+        val needsSeek = background?.shouldSeek(difference) ?: (abs(difference) > MAX_DRIFT_MS)
+        if (needsSeek) inactive.engine.seekTo((inactive.engine.currentPositionMillis + difference).coerceAtLeast(0))
+    }
+
+    /**
+     * Media3 在 seek 后会先报告目标位置，再缓冲、解码。不能据此立刻判定同步已恢复，
+     * 否则每次重新起播的延迟都会触发下一次 Range 请求。只在持续同向漂移时修正一次，
+     * 两轨连续稳定播放 3 秒后才允许下一次后台修正。null 表示本轮没有可比较的播放时钟。
+     */
+    internal class BackgroundAlignment {
+        private var driftStreak = 0
+        private var remainingStableMillis = 0L
+
+        fun shouldSeek(difference: Long?): Boolean {
+            if (remainingStableMillis > 0) {
+                remainingStableMillis = if (difference != null && abs(difference) <= MAX_DRIFT_MS) {
+                    remainingStableMillis - ALIGNMENT_INTERVAL_MS
+                } else STABLE_PERIOD_MS
+                return false
+            }
+            val direction = when {
+                difference == null || abs(difference) <= MAX_DRIFT_MS -> 0
+                difference > 0 -> 1
+                else -> -1
+            }
+            driftStreak = if (driftStreak * direction > 0) driftStreak + direction else direction
+            if (abs(driftStreak) < 3) return false
+            driftStreak = 0
+            remainingStableMillis = STABLE_PERIOD_MS
+            return true
+        }
+    }
+
+    private companion object {
+        const val MAX_DRIFT_MS = 80L
+        const val ALIGNMENT_INTERVAL_MS = 100L
+        const val STABLE_PERIOD_MS = 3_000L
     }
 
     private suspend fun awaitBothReady(): Boolean =

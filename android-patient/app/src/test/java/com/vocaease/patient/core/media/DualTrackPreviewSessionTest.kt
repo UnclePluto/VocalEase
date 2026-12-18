@@ -179,6 +179,75 @@ class DualTrackPreviewSessionTest {
         } finally { player.release() }
     }
 
+    @Test fun persistentLagAndShortSeekRecoveriesCannotCreateASeekLoop() {
+        val alignment = DualTrackPreviewSession.BackgroundAlignment()
+        var seeks = 0
+        // 30 秒内反复出现 seek 后的缓冲、瞬时对齐和解码滞后。
+        repeat(300) { tick ->
+            val drift = when (tick % 10) {
+                0 -> null
+                1, 2 -> 0L
+                else -> 160L
+            }
+            if (alignment.shouldSeek(drift)) seeks++
+        }
+        assertEquals(1, seeks)
+        repeat(30) { assertFalse(alignment.shouldSeek(20L)) }
+        assertFalse(alignment.shouldSeek(-120L))
+        assertFalse(alignment.shouldSeek(-120L))
+        assertTrue(alignment.shouldSeek(-120L))
+    }
+
+    @Test fun aTransientBufferOrDirectionChangeBreaksTheBackgroundDriftStreak() {
+        val alignment = DualTrackPreviewSession.BackgroundAlignment()
+        for (delta in listOf(100L, 100L, null, 100L, 100L, -90L, -90L, -80L, -90L, -90L)) {
+            assertFalse(alignment.shouldSeek(delta))
+        }
+        assertTrue(alignment.shouldSeek(-90L))
+    }
+
+    @Test fun clickStillCorrectsCalibratedBackingImmediatelyAfterABackgroundSeek() = runBlocking<Unit> {
+        val original = FakeTrack()
+        val backing = FakeTrack(offsetMillis = 250)
+        val player = DualTrackPreviewSession(original.track, backing.track, Dispatchers.Unconfined)
+        try {
+            player.prepare("song")
+            original.engine.position = 1_200
+            backing.engine.position = 1_000
+            val corrected = CompletableDeferred<Unit>()
+            backing.engine.onSeek = { corrected.complete(Unit) }
+            assertTrue(player.play())
+            kotlinx.coroutines.withTimeout(2_000) { corrected.await() }
+            assertEquals(1_450L, backing.engine.position)
+            original.engine.position = 1_281
+            assertTrue(player.switchMode(SongPlaybackMode.ACCOMPANIMENT))
+            assertEquals(1_531L, backing.engine.position)
+            assertEquals(2, backing.engine.seekCount)
+            assertEquals(0, original.engine.seekCount)
+            assertEquals(1_281L, player.currentPositionMillis)
+        } finally { player.release() }
+    }
+
+    @Test fun bufferedMutedTrackDoesNotSeekUntilPlayingAndClickBypassesDebounce() = runBlocking<Unit> {
+        val original = FakeTrack()
+        val backing = FakeTrack()
+        val player = DualTrackPreviewSession(original.track, backing.track, Dispatchers.Unconfined)
+        try {
+            player.prepare("song")
+            assertTrue(player.bindSession("session"))
+            assertTrue(player.play())
+            original.session.state.value = PreviewState.Buffered
+            backing.engine.position = 900
+            kotlinx.coroutines.delay(450)
+            assertEquals(0, original.engine.seekCount)
+            original.session.state.value = PreviewState.Playing
+            assertTrue(player.switchMode(SongPlaybackMode.ORIGINAL))
+            assertEquals(900L, original.engine.position)
+            assertEquals(1, original.engine.seekCount)
+            assertEquals(0, backing.engine.seekCount)
+        } finally { player.release() }
+    }
+
     @Test fun sessionHandoffKeepsTuningAndRejectsDifferentMediaSnapshots() = runBlocking<Unit> {
         val first = FakeTrack()
         val second = FakeTrack()
@@ -245,6 +314,7 @@ class DualTrackPreviewSessionTest {
 
     private class FakeEngine : PreviewEngine {
         var position = 0L
+        var seekCount = 0
         var gain = 1f
         var onVolume: (Float) -> Unit = {}
         var onSeek: () -> Unit = {}
@@ -252,7 +322,7 @@ class DualTrackPreviewSessionTest {
         override fun setVolume(volume: Float) { gain = volume; onVolume(volume) }
         override fun setListener(listener: suspend (PreviewEngineEvent) -> Unit) = Unit
         override fun load(url: String) = error("不应因切换重载")
-        override fun seekTo(positionMillis: Long) { position = positionMillis; onSeek() }
+        override fun seekTo(positionMillis: Long) { seekCount++; position = positionMillis; onSeek() }
         override fun play() = Unit
         override fun pause() = Unit
         override suspend fun releaseAndAwait() = Unit

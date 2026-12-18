@@ -174,31 +174,29 @@ fun ProfileScreen(
                 )
             }
         }
-        if (hasPatientContent || historyItems.isNotEmpty()) item {
+        if (historyItems.isNotEmpty()) item {
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (historyItems.isEmpty()) "演唱与治疗" else "演唱历史",
-                    color = TextPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                )
+                Text("演唱历史", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(1f))
-                if (historyItems.isNotEmpty()) {
-                    Box(
-                        Modifier.size(MinimumTouchTargetSize).clickable(role = Role.Button, onClick = onHistoryClick),
-                        contentAlignment = Alignment.Center,
-                    ) { Text("全部", color = TextSecondary, fontSize = 12.sp) }
-                }
+                Box(
+                    Modifier.size(MinimumTouchTargetSize).clickable(role = Role.Button, onClick = onHistoryClick),
+                    contentAlignment = Alignment.Center,
+                ) { Text("全部", color = TextSecondary, fontSize = 12.sp) }
             }
         }
-        if (hasPatientContent && historyItems.isEmpty()) item { ProfileEntry("演唱历史", "查看全部记录", onHistoryClick) }
         items(historyItems.take(4), key = { "history-${it.sessionId}" }) { item ->
             HistoryCard(item, onHistoryItemClick, onReview, onPendingUploadsClick)
         }
-        if (hasPatientContent && historyItems.isNotEmpty()) item { Spacer(Modifier.height(20.dp)) }
         if (hasPatientContent) item {
-            Text("演唱与治疗", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text(
+                "演唱与治疗",
+                modifier = Modifier.padding(top = 10.dp),
+                color = TextPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+            )
         }
+        if (hasPatientContent && historyItems.isEmpty()) item { ProfileEntry("演唱历史", "查看全部记录", onHistoryClick) }
         if (hasPatientContent) item {
             ProfileEntry(
                 "治疗计划",
@@ -213,7 +211,6 @@ fun ProfileScreen(
                 onPendingUploadsClick,
             )
         }
-        if (hasPatientContent) item { ProfileEntry("设置", "密码与账户", onSettingsClick) }
     }
 }
 

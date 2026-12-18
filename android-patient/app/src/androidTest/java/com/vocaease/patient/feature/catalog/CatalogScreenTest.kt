@@ -1,6 +1,7 @@
 package com.vocaease.patient.feature.catalog
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -12,6 +13,8 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertWidthIsAtLeast
@@ -136,6 +139,64 @@ class CatalogScreenTest {
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun 手动提交搜索保留关键词且清空后恢复全曲库() {
+        val searches = mutableListOf<String>()
+        val catalog = mutableStateOf(catalogState())
+        composeRule.setContent {
+            VocaEaseTheme {
+                CatalogScreen(
+                    state = catalog.value,
+                    onSearch = { keyword ->
+                        searches.add(keyword)
+                        catalog.value = if (keyword.isEmpty()) catalogState() else catalogState().copy(
+                            keyword = keyword, songs = emptyList(), totalSongCount = 0, canLoadMore = false,
+                        )
+                    },
+                    onPatientRetry = {}, onRetry = {}, onLoadMore = {}, onSongClick = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("搜索").performClick()
+        val field = composeRule.onNodeWithTag("catalog-search")
+        field.performTextInput("qa")
+        field.performTextInput("928")
+        composeRule.runOnIdle { assertEquals(emptyList<String>(), searches) }
+        composeRule.onNodeWithText("搜索").assertHeightIsAtLeast(48.dp).performClick()
+        composeRule.onNodeWithText("qa928").assertIsDisplayed()
+        composeRule.onNodeWithText("搜索结果").assertIsDisplayed()
+        composeRule.onNodeWithText("没有找到匹配的歌曲或歌手").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("清空搜索").performClick()
+        composeRule.onNodeWithText("全部歌曲").assertIsDisplayed()
+        composeRule.onNodeWithText("小幸运").assertIsDisplayed()
+        composeRule.onNodeWithText("取消").performClick()
+        field.assertDoesNotExist()
+        composeRule.runOnIdle { assertEquals(listOf("qa928", ""), searches) }
+    }
+
+    @Test
+    fun 键盘提交与页面按钮共用搜索动作且未提交时清空不请求() {
+        val searches = mutableListOf<String>()
+        composeRule.setContent {
+            VocaEaseTheme {
+                CatalogScreen(
+                    state = catalogState(),
+                    onSearch = { searches.add(it) },
+                    onPatientRetry = {}, onRetry = {}, onLoadMore = {}, onSongClick = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("搜索").performClick()
+        val field = composeRule.onNodeWithTag("catalog-search")
+        field.performTextInput("待清空")
+        composeRule.onNodeWithContentDescription("清空搜索").performClick()
+        field.performTextInput(" 小幸运 ")
+        field.performImeAction()
+        composeRule.runOnIdle { assertEquals(listOf("小幸运"), searches) }
     }
 
     private fun catalogState() = CatalogUiState(
