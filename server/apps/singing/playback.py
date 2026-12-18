@@ -12,6 +12,11 @@ from apps.songs.services import SongStateConflict
 from .models import SingingSession
 
 
+# 歌曲快照只记整秒，MP3 末帧及播放器时钟可能略长。只容许已结束片段的尾部误差。
+MAX_AUDIO_TAIL_MS = 250
+FINAL_ANCHOR_WINDOW_MS = 1000
+
+
 def snapshot_playback(song):
     from apps.songs.alignment import current_alignment
     reference = reference_pitch_summaries([song], ready_only=True)[song.id]
@@ -51,7 +56,8 @@ def validate_playback_metadata(value: object, *, session: SingingSession) -> dic
     prior=None;limit=session.song_snapshot.get('duration_seconds',0)*1000
     native_accompaniment = bound_alignment(session) is None
     max_duration_ms = 24 * 60 * 60 * 1000
-    for anchor in anchors:
+    tail_start = None
+    for index, anchor in enumerate(anchors):
         base_keys={'recording_ms','song_ms','track','playing','segment'}
         tuning_keys={'pitch_semitones','speed'} if value['schema_version']==2 else set()
         if not isinstance(anchor,dict) or not base_keys<=set(anchor) or not set(anchor)<=base_keys|tuning_keys:
@@ -59,16 +65,35 @@ def validate_playback_metadata(value: object, *, session: SingingSession) -> dic
         shift=anchor.get('pitch_semitones',0);speed=anchor.get('speed',1)
         if type(shift) is not int or not -6<=shift<=6 or type(speed) not in (int,float) or not .5<=speed<=2 or not math.isfinite(speed):
             invalid()
-        if any(type(anchor[k]) is not int or anchor[k]<0 for k in ('recording_ms','song_ms','segment')) or type(anchor['playing']) is not bool or anchor['track'] not in ('source','accompaniment') or anchor['song_ms']>(max_duration_ms if native_accompaniment and anchor['track']=='accompaniment' else limit) or anchor['recording_ms']>max_duration_ms:
+        if any(type(anchor[k]) is not int or anchor[k]<0 for k in ('recording_ms','song_ms','segment')) or type(anchor['playing']) is not bool or anchor['track'] not in ('source','accompaniment') or anchor['recording_ms']>max_duration_ms:
             invalid()
         if prior and (anchor['recording_ms']<=prior['recording_ms'] or anchor['segment']<prior['segment'] or (anchor['segment']==prior['segment'] and anchor['song_ms']<prior['song_ms'])):
             invalid()
+        if native_accompaniment and anchor['track'] == 'accompaniment':
+            if anchor['song_ms'] > max_duration_ms or tail_start is not None:
+                invalid()
+        elif anchor['song_ms'] > limit:
+            if anchor['song_ms'] > min(limit + MAX_AUDIO_TAIL_MS, max_duration_ms):
+                invalid()
+            if tail_start is None:
+                if not prior or limit <= 0 or prior['song_ms'] > limit:
+                    invalid()
+                tail_start = index
         prior=anchor
     for change in changes:
         if not isinstance(change,dict) or set(change)!= {'recording_ms','track'} or type(change['recording_ms']) is not int or not 0<=change['recording_ms']<=anchors[-1]['recording_ms'] or change['track'] not in ('source','accompaniment'):
             invalid()
     if any(changes[i]['recording_ms'] < changes[i-1]['recording_ms'] for i in range(1,len(changes))):
         invalid()
+    if tail_start is not None:
+        first, last = anchors[tail_start], anchors[-1]
+        # 成片略短于停止事件时，安卓按上一锚点插值，尾锚仍可标为播放中。
+        if (first['segment'] != last['segment']
+                or last['recording_ms'] - first['recording_ms'] > FINAL_ANCHOR_WINDOW_MS):
+            invalid()
+        # 先按原始时钟校验单调性。仅收拢歌曲时钟，保留采集时长和调用方的原始请求。
+        tail = [dict(anchor, song_ms=limit) for anchor in anchors[tail_start:]]
+        return dict(value, anchors=anchors[:tail_start] + tail)
     return value
 
 

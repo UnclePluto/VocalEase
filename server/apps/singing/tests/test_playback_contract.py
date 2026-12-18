@@ -195,6 +195,89 @@ def test_history_preview_rejects_changed_asset_and_deleted_song(patient, doctor,
     assert client.post(url + f'&expected_asset_id={song.accompaniment_asset_id}').status_code == 409
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("track", ["source", "accompaniment"])
+def test_encoded_audio_tail_keeps_recording_clock_and_retry(track):
+    from apps.singing.playback import validate_playback_metadata
+
+    patient, session = uploaded_session()
+    session.playback_source_asset = session.playback_accompaniment_asset = session.song.source_asset
+    session.song_snapshot["duration_seconds"] = 29
+    session.playback_alignment = {
+        "source_asset_id": str(session.playback_source_asset_id),
+        "accompaniment_asset_id": str(session.playback_accompaniment_asset_id),
+        "source_fingerprint": session.playback_source_fingerprint,
+        "accompaniment_fingerprint": session.playback_accompaniment_fingerprint,
+        "offset_ms": 0,
+    }
+    session.save()
+    data = metadata(session)
+    data["schema_version"] = 2
+    start = dict(data["anchors"][0], track=track)
+    data["anchors"] = [
+        start, dict(start, recording_ms=25340, song_ms=25033),
+        dict(start, recording_ms=29315, song_ms=29056, playing=False),
+        dict(start, recording_ms=29376, song_ms=29056, playing=False),
+    ]
+    original = deepcopy(data)
+    expected = validate_playback_metadata(data, session=session)
+    assert data == original
+    assert [a["song_ms"] for a in expected["anchors"]] == [0, 25033, 29000, 29000]
+    assert [a["recording_ms"] for a in expected["anchors"]] == [0, 25340, 29315, 29376]
+    client = APIClient()
+    client.force_authenticate(patient.user)
+    url = f"/api/v1/patient/singing-sessions/{session.id}/submit/"
+    for status in (202, 200):
+        response = client.post(url, {"playback_metadata": data}, format="json", HTTP_IDEMPOTENCY_KEY="tail")
+        assert response.status_code == status, response.content
+    session.refresh_from_db()
+    assert session.playback_metadata == expected
+    changed = deepcopy(data)
+    changed["anchors"][-1]["song_ms"] += 1
+    response = client.post(url, {"playback_metadata": changed}, format="json", HTTP_IDEMPOTENCY_KEY="tail")
+    assert response.status_code == 409
+
+
+@pytest.mark.django_db
+def test_audio_tail_interpolated_before_stop_keeps_playing_state():
+    from apps.singing.playback import validate_playback_metadata
+
+    _, session = uploaded_session()
+    session.playback_source_asset = session.playback_accompaniment_asset = session.song.source_asset
+    session.song_snapshot["duration_seconds"] = 29
+    data = metadata(session)
+    start = dict(data["anchors"][0], track="source")
+    data["anchors"] = [
+        start, dict(start, recording_ms=25340, song_ms=25033),
+        dict(start, recording_ms=29295, song_ms=29035),
+    ]
+    result = validate_playback_metadata(data, session=session)
+    assert result["anchors"][-1] == dict(start, recording_ms=29295, song_ms=29000)
+
+
+@pytest.mark.django_db
+def test_audio_tail_does_not_mask_invalid_clocks():
+    from apps.singing.playback import validate_playback_metadata
+
+    _, session = uploaded_session()
+    session.playback_source_asset = session.playback_accompaniment_asset = session.song.source_asset
+    data = metadata(session)
+    limit = session.song_snapshot["duration_seconds"] * 1000
+    start = dict(data["anchors"][0], track="source")
+    tail = dict(start, recording_ms=limit + 50, song_ms=limit + 50, playing=False)
+    for invalid in [
+        [start, dict(tail, song_ms=limit + 251)],
+        [start, dict(tail, playing=True), dict(tail, recording_ms=limit + 2000)],
+        [start, dict(tail, track="accompaniment"), dict(tail, recording_ms=limit + 100)],
+        [start, tail, dict(tail, recording_ms=limit + 100, song_ms=limit + 20)],
+        [start, tail, dict(tail, recording_ms=limit + 2000)],
+        [start, tail, dict(start, segment=1, recording_ms=limit + 100, playing=False)],
+        [tail],
+    ]:
+        with pytest.raises(ValidationError):
+            validate_playback_metadata(dict(data, anchors=invalid), session=session)
+
+
+@pytest.mark.django_db
 def test_longer_unaligned_accompaniment_does_not_reject_submission():
     patient, session = uploaded_session()
     session.playback_source_asset = session.song.source_asset

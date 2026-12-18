@@ -361,7 +361,8 @@ def submit_session(*, session_id: UUID, patient_id: UUID, idempotency_key: str, 
         from .playback import validate_playback_metadata
         import hashlib, json
         metadata = validate_playback_metadata(playback_metadata, session=session)
-        digest = hashlib.sha256(json.dumps(metadata, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+        # 尾帧校正仅影响播放数据，幂等键仍绑定校正前的请求。
+        digest = hashlib.sha256(json.dumps(playback_metadata, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
         if session.submission_idempotency_key:
             if session.submission_body_digest and session.submission_body_digest != digest:
                 raise SingingSubmissionConflict('同一幂等键的播放元数据不同')
