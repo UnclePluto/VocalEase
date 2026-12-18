@@ -13,6 +13,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
@@ -90,7 +91,7 @@ fun SingingPitchTimeline(state: RecordingUiState, modifier: Modifier = Modifier,
                 firstNoteMs = requireNotNull(firstNoteMs), positionMs = state.playbackPositionMillis,
                 speed = state.tuning.speed, modifier = Modifier.fillMaxWidth().weight(1f),
             )
-        } else Canvas(Modifier.fillMaxWidth().weight(1f).testTag("singing-pitch-canvas").semantics {
+        } else Canvas(Modifier.fillMaxWidth().weight(1f).graphicsLayer {}.testTag("singing-pitch-canvas").semantics {
             contentDescription = patientHz?.let { "患者实时音高：${it.toInt()} Hz" } ?: "患者实时音高：静音或不稳定"
             stateDescription = if (matching) "唱准，音符点亮" else "未命中，参考音符保持灰色"
         }) {
