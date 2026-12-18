@@ -6,6 +6,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.vocaease.patient.core.security.ChunkedAesGcmFileStore
 import com.vocaease.patient.feature.profile.AccountScopedPendingUploadCounter
 import java.io.File
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -47,16 +48,36 @@ class PendingUploadCounterIntegrationTest {
         insertJob("a-cancelled", UploadOverallState.CANCELLED)
         val counter = AccountScopedPendingUploadCounter(provider)
         assertEquals(2, counter.count())
+        assertEquals(listOf("a-failed", "a-pending"), provider.current().observePendingUploadJobs().first().map { it.draftId })
 
         session.authenticate(PATIENT_B)
         insertJob("b-pending", UploadOverallState.WAITING_NETWORK)
         assertEquals(1, counter.count())
+        assertEquals("b-pending", provider.current().observePendingUploadJobs().first().single().draftId)
 
         session.clear()
         assertThrows(StaleAccountScopeException::class.java) {
             runBlocking { counter.count() }
         }
         Unit
+    }
+
+    @Test
+    fun 上传完成进入分析的两条记录不占待上传列表与计数且仍可在启动时恢复() = runBlocking {
+        session.authenticate(PATIENT_A)
+        insertJob("paused", UploadOverallState.PAUSED)
+        insertJob("failed", UploadOverallState.FAILED)
+        insertJob("waiting", UploadOverallState.WAITING_NETWORK)
+        insertJob("submitted-1", UploadOverallState.ANALYZING)
+        insertJob("submitted-2", UploadOverallState.ANALYZING)
+
+        val storage = provider.current()
+        val pending = storage.observePendingUploadJobs().first()
+        assertEquals(listOf("failed", "paused", "waiting"), pending.map { it.draftId })
+        assertEquals(pending.size, AccountScopedPendingUploadCounter(provider).count())
+        val recovery = storage.observeUploadJobs().first()
+        assertEquals(5, recovery.size)
+        assertEquals(2, recovery.count { it.pipelineStage == UploadPipelineStage.ANALYZING })
     }
 
     private suspend fun insertJob(id: String, state: UploadOverallState) {
@@ -83,7 +104,7 @@ class PendingUploadCounterIntegrationTest {
                 overallState = state, pipelineStage = UploadPipelineStage.FAILED,
             )
             UploadOverallState.CANCELLED -> pending.copy(overallState = state)
-            UploadOverallState.COMPLETED -> pending.copy(
+            UploadOverallState.ANALYZING, UploadOverallState.COMPLETED -> pending.copy(
                 overallState = state,
                 pipelineStage = UploadPipelineStage.ANALYZING,
                 audioGrantState = UploadStepState.GRANT_READY,

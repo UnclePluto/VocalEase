@@ -27,6 +27,31 @@ import org.junit.Test
 
 class CatalogViewModelTest {
     @Test
+    fun `录制后返回曲库刷新进度且保留搜索结果`() = runBlocking {
+        val updated = CompletableDeferred<PatientProfile>()
+        var calls = 0
+        val songs = FakeSongRemote(mutableMapOf(1 to songPage(1, 1, song("成都"))))
+        val viewModel = viewModel(PatientRemoteDataSource {
+            if (++calls == 1) profile() else updated.await()
+        }, songs)
+        viewModel.start()
+        viewModel.search("成都")
+        val loaded = songs.requests.size
+
+        viewModel.start()
+        viewModel.start()
+        assertEquals(2, calls)
+        assertEquals(8, viewModel.state.value.treatmentProgress?.completedCount)
+        assertFalse(viewModel.state.value.isLoading)
+        updated.complete(profile().copy(treatmentProgress = TreatmentProgress(9, 24, "37.50", 3)))
+
+        assertEquals(9, viewModel.state.value.treatmentProgress?.completedCount)
+        assertEquals("成都", viewModel.state.value.keyword)
+        assertEquals("成都", viewModel.state.value.songs.single().title)
+        assertEquals(loaded, songs.requests.size)
+    }
+
+    @Test
     fun `档案加载尚未完成时已可展示曲库但需待档案确认后开唱`() = runBlocking {
         val user = CompletableDeferred<PatientProfile>()
         val songs = FakeSongRemote(mutableMapOf(1 to songPage(1, 1, song("独立加载"))))

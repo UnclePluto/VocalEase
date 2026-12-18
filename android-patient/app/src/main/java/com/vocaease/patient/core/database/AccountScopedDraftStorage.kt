@@ -673,6 +673,11 @@ class AccountScopedDraftStorage internal constructor(
         return database.uploadDao().observeAll(lease.patientId)
     }
 
+    fun observePendingUploadJobs(): kotlinx.coroutines.flow.Flow<List<UploadJobEntity>> {
+        if (!isLeaseActive()) throw StaleAccountScopeException()
+        return database.uploadDao().observePending(lease.patientId)
+    }
+
     suspend fun findUploadJob(draftId: String): UploadJobEntity? = checked {
         database.uploadDao().find(lease.patientId, draftId)
     }

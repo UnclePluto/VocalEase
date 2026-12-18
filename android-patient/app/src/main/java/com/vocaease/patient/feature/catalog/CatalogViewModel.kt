@@ -75,7 +75,8 @@ class CatalogViewModel(
         if (startup?.isActive == true) return
         val catalog = songRepository.snapshot.value
         val needsSongs = !catalog.isLoading && catalog.songs.isEmpty() && catalog.keyword.isBlank()
-        val needsProfile = patientRepository.profile.value == null && patientRepository.state.value !is PatientLoadState.Loading
+        // 离开曲库期间可能已经完成演唱。返回时独立刷新进度，不重置搜索或分页。
+        val needsProfile = patientRepository.state.value !is PatientLoadState.Loading
         if (!needsSongs && !needsProfile) return
         startup = viewModelScope.launch(dispatcher) {
             if (needsProfile) launch { patientRepository.refreshMe() }
@@ -140,7 +141,7 @@ class CatalogViewModel(
             canLoadMore = catalog.nextPage != null && !catalog.isLoading,
             canStartTraining = profile != null,
             errorMessage = catalog.errorMessage,
-            isLoading = patientState is PatientLoadState.Loading || catalog.isLoading,
+            isLoading = (patientState is PatientLoadState.Loading && profile == null) || catalog.isLoading,
             isLoadingMore = catalog.isLoadingMore,
             patientStatus = patientStatus,
             patientErrorMessage = (patientState as? PatientLoadState.Error)?.message,

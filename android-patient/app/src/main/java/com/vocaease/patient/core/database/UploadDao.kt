@@ -6,6 +6,14 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
 
+// 提交后由演唱历史展示分析进度。上传任务仍保留给启动恢复和本地媒体清理。
+private const val PENDING_UPLOADS = """
+    FROM upload_jobs
+    WHERE account_scope = :accountScope
+      AND pipeline_stage != 'ANALYZING'
+      AND overall_state NOT IN ('COMPLETED', 'CANCELLED')
+"""
+
 @Dao
 internal interface UploadDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
@@ -20,13 +28,10 @@ internal interface UploadDao {
     @Query("SELECT * FROM upload_jobs WHERE account_scope = :accountScope ORDER BY draft_id")
     fun observeAll(accountScope: String): Flow<List<UploadJobEntity>>
 
-    @Query(
-        """
-        SELECT COUNT(*) FROM upload_jobs
-        WHERE account_scope = :accountScope
-          AND overall_state NOT IN ('COMPLETED', 'CANCELLED')
-        """,
-    )
+    @Query("SELECT * $PENDING_UPLOADS ORDER BY draft_id")
+    fun observePending(accountScope: String): Flow<List<UploadJobEntity>>
+
+    @Query("SELECT COUNT(*) $PENDING_UPLOADS")
     suspend fun countPending(accountScope: String): Int
 
     @Query(

@@ -31,7 +31,7 @@ class PendingUploadsViewModel(
                 // 同一任务的曲名和录制时长在入队时已固定，进度变化时只更新状态。
                 var activeIds = emptySet<String>()
                 var metadata = emptyMap<String, HistoryLocalRecord>()
-                storage.observeUploadJobs().map { jobs ->
+                storage.observePendingUploadJobs().map { jobs ->
                     val ids = jobs.mapTo(mutableSetOf()) { it.draftId }
                     if (activeIds != ids) {
                         metadata = if (ids.isEmpty()) emptyMap() else storage.loadPendingHistoryRecords()

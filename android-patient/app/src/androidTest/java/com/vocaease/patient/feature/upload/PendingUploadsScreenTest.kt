@@ -38,7 +38,7 @@ class PendingUploadsScreenTest {
                             items = listOf(
                                 PendingUploadItem("d1", "茉莉花", "正在上传 37%", 37, canPause = true, canResume = false, canDelete = true),
                                 PendingUploadItem("d2", "送别", "等待服务器确认", 50, canPause = true, canResume = false, canDelete = true),
-                                PendingUploadItem("d3", "康定情歌", "分析中", 100, canPause = false, canResume = false, canDelete = false),
+                                PendingUploadItem("d3", "康定情歌", "正在提交", 100, canPause = false, canResume = false, canDelete = false),
                             ),
                         ),
                         onBack = {}, onPause = {}, onResume = {}, onRetry = {}, onDelete = {},
@@ -51,7 +51,7 @@ class PendingUploadsScreenTest {
         composeRule.onNodeWithText("建议在录制后 7 天内完成上传。若上传失败，请根据任务提示处理。").assertIsDisplayed()
         composeRule.onNodeWithText("正在上传 37%").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("等待服务器确认").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("分析中").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("正在提交").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithContentDescription("暂停 茉莉花")
             .performScrollTo().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
         composeRule.onNodeWithContentDescription("删除 茉莉花")
