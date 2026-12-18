@@ -10,6 +10,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class KaraokePitchGuideTest {
+    @Test fun sustainedRunsDoNotBridgeSilenceNoiseOrInvalidTargets() {
+        val first = listOf(sample(0, 60f), sample(46, 60f), sample(92, 60f))
+        val second = listOf(sample(184, 60f), sample(230, 60f), sample(276, 60f))
+        for (gap in listOf(sample(138, null), sample(138, 60f, .2f), sample(138, 72f))) {
+            val history = first + gap + second
+            assertEquals(listOf(KaraokeMatchSpan(0, 92), KaraokeMatchSpan(184, 276)),
+                feedback(history, 276).matchedSpans)
+            val tail = feedback(history + sample(322, null), 322)
+            assertEquals(feedback(history, 276).matchedSpans, tail.matchedSpans)
+            assertFalse(tail.isMatching)
+        }
+        val invalid = listOf(note(0, 2000, Float.NaN))
+        assertTrue(karaokeFeedback(invalid, first, anchors, first.last(), 92, 92, true).matchedSpans.isEmpty())
+    }
+
+    @Test fun twoHundredSamplesOfSustainedVoiceCombineIntoOneExactInterval() {
+        val history = List(200) { sample(it * 46L, 60f) }
+        val now = history.last().recordingMs
+        val result = karaokeFeedback(listOf(note(0, 12000, 60f)), history, anchors, history.last(), now, now, true)
+        assertEquals(listOf(KaraokeMatchSpan(0, now)), result.matchedSpans)
+        assertTrue(result.isMatching)
+    }
+
     @Test fun previousNoteNeverProducesAFalseDirectionOrLightsTheNewTarget() {
         val notes = listOf(note(0, 1000, 69f), note(1000, 2000, 72f))
         val history = listOf(sample(850, 69f), sample(896, 69f), sample(942, 69f))

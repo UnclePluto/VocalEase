@@ -14,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -66,10 +67,17 @@ internal fun StudioArtwork(modifier: Modifier) {
 /** 歌曲时钟和录音时钟在变速时并不相等。这里始终显示原曲进度。 */
 @Composable
 internal fun StudioProgress(positionMillis: Long, durationMillis: Long) {
-    val ratio = if (durationMillis > 0) (positionMillis.toFloat() / durationMillis).coerceIn(0f, 1f) else 0f
-    Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)).background(StudioPanel)
-        .semantics { progressBarRangeInfo = ProgressBarRangeInfo(ratio, 0f..1f) }) {
-        Box(Modifier.fillMaxWidth(ratio).fillMaxHeight().background(StudioAccent))
+    StudioProgress(durationMillis) { positionMillis }
+}
+
+@Composable
+internal fun StudioProgress(durationMillis: Long, positionMillis: () -> Long) {
+    fun ratio() = if (durationMillis > 0) (positionMillis().toFloat() / durationMillis).coerceIn(0f, 1f) else 0f
+    Canvas(
+        Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)).background(StudioPanel)
+            .semantics { progressBarRangeInfo = ProgressBarRangeInfo(ratio(), 0f..1f) },
+    ) {
+        drawRect(StudioAccent, size = Size(size.width * ratio(), size.height))
     }
 }
 

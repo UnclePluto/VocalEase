@@ -10,6 +10,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,11 +81,18 @@ fun PreparationLyrics(state: LyricsState, onRetry: () -> Unit, positionMillis: L
 
 @Composable
 fun RecordingLyrics(state: LyricsState, positionMillis: Long, onRetry: () -> Unit) {
+    RecordingLyrics(state, onRetry) { positionMillis }
+}
+
+@Composable
+internal fun RecordingLyrics(state: LyricsState, onRetry: () -> Unit, positionMillis: () -> Long) {
     if (state !is LyricsState.Ready) {
         LyricsStatus(state, onRetry)
         return
     }
-    val index = state.activeIndex(positionMillis)
+    val index by remember(state, positionMillis) {
+        derivedStateOf { state.activeIndex(positionMillis()) }
+    }
     fun line(i: Int) = state.lines.getOrNull(i)?.text?.ifBlank { "间奏" }
     // 只更新当前句和前后句，跳转或急速切句时不等待列表滚动。
     LyricWindow(index, line(index - 1), line(index) ?: "前奏", line(index + 1))

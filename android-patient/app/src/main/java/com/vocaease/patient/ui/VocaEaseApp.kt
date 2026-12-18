@@ -24,6 +24,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
@@ -849,7 +850,9 @@ private fun RecordingRoute(
         }
     }
     val recordingViewModel: RecordingViewModel = viewModel(key = "recording:$draftId", factory = factory)
-    val state by recordingViewModel.state.collectAsState()
+    val state = recordingViewModel.state.collectAsState()
+    val reviewDraftId by remember(state) { derivedStateOf { state.value.navigateReviewDraftId } }
+    val keepScreenOn by remember(state) { derivedStateOf { state.value.keepScreenOn } }
 
     val interruptionCoordinator = remember(recordingViewModel, context, scope) {
         RecordingEnvironmentInterruptionCoordinator(
@@ -880,14 +883,14 @@ private fun RecordingRoute(
         interruptionCoordinator.startAndAwaitReady()
         recordingViewModel.start()
     }
-    LaunchedEffect(state.navigateReviewDraftId) {
-        state.navigateReviewDraftId?.let { id ->
+    LaunchedEffect(reviewDraftId) {
+        reviewDraftId?.let { id ->
             recordingViewModel.consumeReviewNavigation()
             onReview(id)
         }
     }
-    DisposableEffect(state.keepScreenOn, activity) {
-        if (state.keepScreenOn) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    DisposableEffect(keepScreenOn, activity) {
+        if (keepScreenOn) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose { activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }

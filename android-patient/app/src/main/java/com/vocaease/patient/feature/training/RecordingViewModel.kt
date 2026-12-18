@@ -510,13 +510,12 @@ class RecordingViewModel(
         if (ticker?.isActive == true) return
         ticker = scope.launch {
             while (coordinator.state.value is RecordingState.Recording) {
-                val duration = coordinator.recordingDurationMillis
-                val playbackPosition = coordinator.playbackPositionMillis
                 updateState { current ->
                     if (current.recordingState == generation && coordinator.state.value == generation) {
+                        // 与音高回调并发时，重试必须读取新时钟，不能用旧值覆盖已显示的进度。
                         current.copy(
-                            recordingDurationMillis = duration,
-                            playbackPositionMillis = playbackPosition,
+                            recordingDurationMillis = coordinator.recordingDurationMillis,
+                            playbackPositionMillis = coordinator.playbackPositionMillis,
                             activeMode = coordinator.activeMode.value,
                             playbackAnchors = coordinator.anchors,
                             tuning = coordinator.tuning.value,

@@ -5,6 +5,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PitchDetectorTest {
+    private fun tone(rate: Int, hz: Double, amplitude: Int = 9000) =
+        ShortArray((rate * .046).toInt()) { (amplitude * sin(2 * PI * hz * it / rate)).toInt().toShort() }
+
+    @Test fun firstAndLastCandidateStillUseBothNeighborsForInterpolation() {
+        val detector = PitchDetector()
+        // 48 kHz 抽取后为 8 kHz。分别覆盖最小候选点和谷底仍在向右下降的末候选点。
+        val high = detector.detect(tone(48000, 990.0), 48000, 23)
+        assertEquals(997.167f, requireNotNull(high.frequencyHz), .01f)
+        assertEquals(.998047f, high.confidence, .00001f)
+        val low = detector.detect(tone(48000, 65.15), 48000, 69)
+        assertEquals(65.148f, requireNotNull(low.frequencyHz), .01f)
+        assertEquals(.999233f, low.confidence, .00001f)
+    }
+
+    @Test fun quietFramesAndShortReadsNeverReuseThePreviousPitch() {
+        val detector = PitchDetector()
+        for (rate in listOf(48000, 44100, 8000, 48000)) {
+            val voice = tone(rate, 220.0, amplitude = 390)
+            val original = voice.copyOf()
+            val detected = detector.detect(voice, rate, 23)
+            assertEquals(220f, requireNotNull(detected.frequencyHz), .1f)
+            assertEquals(PitchSample(69, null, 0f), detector.detect(tone(rate, 220.0, 90), rate, 69))
+            assertEquals(PitchSample(115, null, 0f), detector.detect(tone(rate, 220.0, 360), rate, 115))
+            assertEquals(PitchSample(161, null, 0f), detector.detect(ShortArray(5) { 2000 }, rate, 161))
+            assertEquals(detected.copy(recordingMs = 207), detector.detect(voice, rate, 207))
+            assertArrayEquals(original, voice)
+        }
+    }
+
     @Test fun decimationDoesNotTurnHighFrequenciesIntoAConfidentA3() {
         val detector = PitchDetector()
         for ((rate, alias) in listOf(48000 to 7780, 44100 to 8600)) {

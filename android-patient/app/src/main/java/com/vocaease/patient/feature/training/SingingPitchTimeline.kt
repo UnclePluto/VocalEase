@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,13 +30,19 @@ fun songTimeAt(recordingMs: Long, anchors: List<PlaybackAnchor>): Long? {
     return anchor.songTimeAt(recordingMs)
 }
 
+// 独立的重组边界。播放帧只更新谱面，不让外层布局和相机取景器订阅毫秒时钟。
+@Composable
+internal fun SingingPitchTimeline(state: State<RecordingUiState>, modifier: Modifier, onRetry: () -> Unit) {
+    SingingPitchTimeline(state.value, modifier, onRetry)
+}
+
 /** 卡拉 OK 横条谱面：判定线固定，音符跟随播放时钟从右向左滚动。 */
 @Composable
 fun SingingPitchTimeline(state: RecordingUiState, modifier: Modifier = Modifier, onRetry: () -> Unit = {}) {
     val rawNotes = (state.referencePitch as? ReferencePitchState.Ready)?.notes ?: emptyList()
     val guide = remember(rawNotes) { buildKaraokeGuide(rawNotes) }
     val notes = remember(guide, state.tuning.semitones) {
-        guide.map { it.copy(midiNote = it.midiNote + state.tuning.semitones) }
+        if (state.tuning.semitones == 0) guide else guide.map { it.copy(midiNote = it.midiNote + state.tuning.semitones) }
     }
     val lyrics = (state.lyrics as? LyricsState.Ready)?.lines ?: emptyList()
     val phrases = remember(notes, lyrics) { buildPitchDisplayPhrases(notes, lyrics) }
@@ -61,37 +68,23 @@ fun SingingPitchTimeline(state: RecordingUiState, modifier: Modifier = Modifier,
         timelineX(firstNoteMs, state.playbackPositionMillis, 1f) >= 1f
     val matching = feedback.isMatching && cue.detectedMidi != null && cue.target != null
     val viewport = remember { PatientPitchViewport() }
-    val range = phrase?.range ?: viewport.update(state.pitchHistory)
+    val range = phrase?.range ?: remember(state.pitchHistory) { viewport.update(state.pitchHistory) }
     val muted = Color(0xFF95ADA0)
     val green = Color(0xFF36CB89)
     val targetColor = Color(0xFFCAD8D0)
     val patientHz = sample.frequencyHz?.takeIf { it.isFinite() && it > 0 && sample.confidence >= .85f }
 
     Column(modifier.testTag("singing-pitch-timeline")) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("演唱音高", color = muted, fontSize = 12.sp)
-            cue.detectedMidi?.let { midi ->
-                Text("当前 ${midiNoteName(midi)}", color = Color.White, fontSize = 11.sp,
-                    modifier = Modifier.testTag("patient-pitch-label"))
-            }
-            Text(cue.target?.let { "目标 ${midiNoteName(it.midiNote)}" } ?: "目标 —",
-                color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.testTag("target-pitch-label"))
+        val label = when {
+            state.recordingState is RecordingState.Paused -> "休息一下，准备好后继续"
+            state.recordingState is RecordingState.Countdown || state.recordingState === RecordingState.Starting -> "跟随横条，唱出目标音高"
+            state.recordingState !is RecordingState.Recording -> "演唱已结束"
+            showIntro -> "听伴奏，准备第一句"
+            phrase != null && state.playbackPositionMillis < phrase.notes.first().startMs ->
+                "${secondsUntilEntry(phrase.notes.first().startMs, state.playbackPositionMillis, state.tuning.speed)} 秒后进入本句"
+            else -> cue.label
         }
-        Row(Modifier.fillMaxWidth().padding(top = 3.dp, bottom = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            val label = when {
-                state.recordingState is RecordingState.Paused -> "休息一下，准备好后继续"
-                state.recordingState is RecordingState.Countdown || state.recordingState === RecordingState.Starting -> "跟随横条，唱出目标音高"
-                state.recordingState !is RecordingState.Recording -> "演唱已结束"
-                showIntro -> "听伴奏，准备第一句"
-                phrase != null && state.playbackPositionMillis < phrase.notes.first().startMs ->
-                    "${secondsUntilEntry(phrase.notes.first().startMs, state.playbackPositionMillis, state.tuning.speed)} 秒后进入本句"
-                else -> cue.label
-            }
-            Text(label, color = if (matching) green else muted, fontSize = 11.sp,
-                modifier = Modifier.testTag("pitch-direction-label"))
-            Text("横条目标 · 绿色唱准", color = muted, fontSize = 10.sp)
-        }
+        PitchHeading(cue.detectedMidi?.roundToInt(), cue.target?.midiNote?.roundToInt(), label, matching)
         if (showIntro) {
             IntroCountdown(
                 firstNoteMs = requireNotNull(firstNoteMs), positionMs = state.playbackPositionMillis,
@@ -164,6 +157,27 @@ fun SingingPitchTimeline(state: RecordingUiState, modifier: Modifier = Modifier,
             }, color = muted, fontSize = 11.sp, modifier = Modifier.weight(1f))
             if (state.referencePitch == ReferencePitchState.Failed) TextButton(onClick = onRetry) { Text("重试", color = green, fontSize = 11.sp) }
         }
+    }
+}
+
+@Composable
+private fun PitchHeading(patientNote: Int?, targetNote: Int?, label: String, matching: Boolean) {
+    val muted = Color(0xFF95ADA0)
+    val green = Color(0xFF36CB89)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text("演唱音高", color = muted, fontSize = 12.sp)
+        patientNote?.let { midi ->
+            Text("当前 ${midiNoteName(midi.toFloat())}", color = Color.White, fontSize = 11.sp,
+                modifier = Modifier.testTag("patient-pitch-label"))
+        }
+        Text(targetNote?.let { "目标 ${midiNoteName(it.toFloat())}" } ?: "目标 —",
+            color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.testTag("target-pitch-label"))
+    }
+    Row(Modifier.fillMaxWidth().padding(top = 3.dp, bottom = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, color = if (matching) green else muted, fontSize = 11.sp,
+            modifier = Modifier.testTag("pitch-direction-label"))
+        Text("横条目标 · 绿色唱准", color = muted, fontSize = 10.sp)
     }
 }
 

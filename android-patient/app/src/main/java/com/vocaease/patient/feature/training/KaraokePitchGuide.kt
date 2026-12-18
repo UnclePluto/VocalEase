@@ -114,10 +114,11 @@ internal fun anchorAtOrBefore(anchors: List<PlaybackAnchor>, recordingMs: Long):
     return anchors.getOrNull(left - 1)
 }
 
+private val NOTE_NAMES = listOf("C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B")
+
 fun midiNoteName(midi: Float): String {
     val note = midi.roundToInt().coerceIn(0, 127)
-    val names = listOf("C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B")
-    return "${names[note % 12]}${note / 12 - 1}"
+    return "${NOTE_NAMES[note % 12]}${note / 12 - 1}"
 }
 
 data class SingingPitchCue(
@@ -175,42 +176,69 @@ fun karaokeFeedback(
     playing: Boolean,
     tuning: PlaybackTuning = PlaybackTuning(),
 ): KaraokeFeedback {
+    if (notes.isEmpty() || anchors.isEmpty() || history.isEmpty()) return KaraokeFeedback(false, emptyList())
     val spans = mutableListOf<KaraokeMatchSpan>()
-    var runRecordingStart: Long? = null
+    var runRecordingStart = -1L
     var runSongStart = 0L
     var previousRecording = -1L
     var previousSong = -1L
     var previousAnchor: PlaybackAnchor? = null
     var stable = false
+    // 连续命中只在结束时生成一个区间。静音立即断开连续性，已唱准的区间保留。
+    fun finishRun() {
+        if (stable) {
+            val shift = requireNotNull(previousAnchor).pitchSemitones
+            val span = KaraokeMatchSpan(runSongStart, previousSong, shift)
+            val prior = spans.lastOrNull()
+            if (prior?.startMs == runSongStart && prior.pitchSemitones == shift) spans[spans.lastIndex] = span
+            else spans.add(span)
+        }
+        runRecordingStart = -1L
+        stable = false
+    }
+
     for (sample in history) {
-        val anchor = anchorAtOrBefore(anchors, sample.recordingMs)
-        val time = anchor?.songTimeAt(sample.recordingMs)
-        val target = time?.let { targetAt(notes, it) }
         val hz = sample.frequencyHz
-        val valid = anchor?.playing == true && hz != null && hz.isFinite() && hz > 0 &&
-            sample.confidence.isFinite() && sample.confidence >= MIN_CONFIDENCE && target != null
-        val contiguous = sample.recordingMs > previousRecording && sample.recordingMs - previousRecording <= MAX_SAMPLE_GAP_MS &&
-            anchor != null && anchor.segment == previousAnchor?.segment && anchor.track == previousAnchor.track &&
-            anchor.pitchSemitones == previousAnchor.pitchSemitones && anchor.speed == previousAnchor.speed &&
-            time != null && time > previousSong && time - previousSong <= MAX_SAMPLE_GAP_MS * anchor.speed + 50
-        if (!contiguous) { runRecordingStart = null; stable = false }
-        val matches = valid && abs(pitchToMidi(requireNotNull(hz)) - (requireNotNull(target).midiNote + requireNotNull(anchor).pitchSemitones)) <=
-            if (stable) EXIT_TOLERANCE else ENTER_TOLERANCE
-        if (matches) {
-            if (runRecordingStart == null) { runRecordingStart = sample.recordingMs; runSongStart = requireNotNull(time) }
-            stable = sample.recordingMs - requireNotNull(runRecordingStart) >= NOTE_HOLD_MS
-            if (stable) {
-                val span = KaraokeMatchSpan(runSongStart, requireNotNull(time), requireNotNull(anchor).pitchSemitones)
-                if (spans.lastOrNull()?.let { it.startMs == span.startMs && it.pitchSemitones == span.pitchSemitones } == true) spans[spans.lastIndex] = span else spans += span
-            }
-        } else { runRecordingStart = null; stable = false }
+        if (hz == null || !hz.isFinite() || hz <= 0 || !sample.confidence.isFinite() || sample.confidence < MIN_CONFIDENCE) {
+            if (runRecordingStart >= 0) finishRun()
+            continue
+        }
+        val anchor = anchorAtOrBefore(anchors, sample.recordingMs)
+        if (anchor == null || !anchor.playing) {
+            if (runRecordingStart >= 0) finishRun()
+            continue
+        }
+        val time = anchor.songTimeAt(sample.recordingMs)
+        val target = targetAt(notes, time)
+        if (runRecordingStart >= 0) {
+            val prior = requireNotNull(previousAnchor)
+            val contiguous = sample.recordingMs - previousRecording in 1..MAX_SAMPLE_GAP_MS &&
+                anchor.segment == prior.segment && anchor.track == prior.track &&
+                anchor.pitchSemitones == prior.pitchSemitones && anchor.speed == prior.speed &&
+                time > previousSong && time - previousSong <= MAX_SAMPLE_GAP_MS * anchor.speed + 50
+            if (!contiguous) finishRun()
+        }
+        val tolerance = if (stable) EXIT_TOLERANCE else ENTER_TOLERANCE
+        if (target == null || !target.midiNote.isFinite() ||
+            abs(pitchToMidi(hz) - (target.midiNote + anchor.pitchSemitones)) > tolerance
+        ) {
+            if (runRecordingStart >= 0) finishRun()
+            continue
+        }
+        if (runRecordingStart < 0) {
+            runRecordingStart = sample.recordingMs
+            runSongStart = time
+        }
+        stable = sample.recordingMs - runRecordingStart >= NOTE_HOLD_MS
         previousRecording = sample.recordingMs
-        previousSong = time ?: -1L
+        previousSong = time
         previousAnchor = anchor
     }
+    val matchingTail = stable
+    finishRun()
     val age = recordingMs - currentSample.recordingMs
     val sampledTarget = targetAt(notes, previousSong)
-    val matchesNow = playing && stable && previousAnchor?.pitchSemitones == tuning.semitones &&
+    val matchesNow = playing && matchingTail && previousAnchor?.pitchSemitones == tuning.semitones &&
         previousAnchor.speed == tuning.speed && history.lastOrNull() == currentSample && age in 0..MAX_SAMPLE_AGE_MS &&
         sampledTarget != null && sampledTarget == targetAt(notes, songMs)
     return KaraokeFeedback(matchesNow, spans)

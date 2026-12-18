@@ -42,6 +42,49 @@ class RecordingScreenTest {
     @get:Rule val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
+    fun 高频时钟保持进度歌词和暂停状态同步且不重建预览() {
+        val state = androidx.compose.runtime.mutableStateOf(RecordingUiState(
+            songTitle = "录唱时钟",
+            totalDurationMillis = 10_000,
+            recordingState = RecordingState.Recording(1, 0),
+            lyrics = LyricsState.Ready(listOf(
+                com.vocaease.patient.core.network.dto.LyricLineDto(0, "首句"),
+                com.vocaease.patient.core.network.dto.LyricLineDto(2_000, "第二句"),
+            )),
+        ))
+        var previewStarts = 0
+        composeRule.setContent {
+            RecordingScreen(state, preview = {
+                androidx.compose.runtime.DisposableEffect(Unit) {
+                    previewStarts++
+                    onDispose { }
+                }
+            }, onStop = {}, onClose = {})
+        }
+        composeRule.onNodeWithText("00:00 / 00:10").assertIsDisplayed()
+        for (time in listOf(32L, 92L, 1010L, 1_999L, 2_500L)) {
+            composeRule.runOnIdle {
+                state.value = state.value.copy(playbackPositionMillis = time, recordingDurationMillis = time * 2)
+            }
+            composeRule.onNode(SemanticsMatcher.expectValue(
+                SemanticsProperties.ProgressBarRangeInfo,
+                androidx.compose.ui.semantics.ProgressBarRangeInfo(time / 10_000f, 0f..1f),
+            )).assertExists()
+        }
+        composeRule.onNodeWithText("00:02 / 00:10").assertIsDisplayed()
+        composeRule.onNodeWithText("●  REC  00:05").assertIsDisplayed()
+        composeRule.onNodeWithTag("current-lyric").assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.Text, listOf(androidx.compose.ui.text.AnnotatedString("第二句"))),
+        )
+        composeRule.runOnIdle {
+            state.value = state.value.copy(recordingState = RecordingState.Paused(RecordingState.Recording(1, 0), 2))
+        }
+        composeRule.onNodeWithText("继续演唱").assertIsDisplayed()
+        composeRule.onNodeWithText("保存已录部分").assertIsDisplayed()
+        composeRule.runOnIdle { assertEquals(1, previewStarts) }
+    }
+
+    @Test
     fun 返回弹框先暂停取消继续确认丢弃并且系统返回遵循相同流程() {
         val coordinator = ExitUiCoordinator()
         var discarded = 0
