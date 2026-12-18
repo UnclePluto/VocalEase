@@ -3,10 +3,67 @@ package com.vocaease.patient.feature.training
 import com.vocaease.patient.core.media.PitchSample
 import com.vocaease.patient.core.media.pitchToMidi
 import com.vocaease.patient.core.network.dto.ReferenceNoteDto
+import com.vocaease.patient.core.network.dto.LyricLineDto
 import kotlin.math.round
 
 fun timelineX(noteMs: Long, positionMs: Long, widthPx: Float): Float =
     widthPx / 4f + (noteMs - positionMs) * widthPx / 8000f
+
+/** 只改变谱面的坐标；判准仍使用原始时间与绝对音高，不进行八度折叠。 */
+data class PitchDisplayPhrase(
+    val notes: List<ReferenceNoteDto>,
+    val range: Pair<Float, Float>,
+    val switchMs: Long,
+) {
+    val startMs: Long = (notes.first().startMs - 350).coerceAtLeast(0)
+    val endMs: Long = maxOf(notes.last().endMs + 450, startMs + 3000)
+
+    fun x(timeMs: Long, widthPx: Float): Float =
+        (timeMs - startMs).toFloat() / (endMs - startMs) * widthPx
+}
+
+/** 优先按歌词分句；无歌词时按休止/八秒上限分组。换句才换音域，句内不追随麦克风缩放。 */
+fun buildPitchDisplayPhrases(
+    notes: List<ReferenceNoteDto>,
+    lyrics: List<LyricLineDto>,
+): List<PitchDisplayPhrase> {
+    val boundaries = lyrics.map { it.timeMs }.distinct().sorted()
+    val groups = mutableListOf<MutableList<ReferenceNoteDto>>()
+    var boundaryIndex = 0
+    var previousBucket = -1
+    for (note in notes) {
+        var start = note.startMs
+        while (start < note.endMs) {
+            while (boundaryIndex < boundaries.size && boundaries[boundaryIndex] <= start) boundaryIndex++
+            val end = minOf(note.endMs, boundaries.getOrNull(boundaryIndex) ?: Long.MAX_VALUE)
+            val current = groups.lastOrNull()
+            if (current == null || previousBucket != boundaryIndex ||
+                start - current.last().endMs > 1500 || start - current.first().startMs >= 8000) {
+                groups += mutableListOf<ReferenceNoteDto>()
+            }
+            groups.last() += note.copy(startMs = start, endMs = end)
+            previousBucket = boundaryIndex
+            start = end
+        }
+    }
+    return groups.mapIndexed { index, group ->
+        // 已经过去抖的音符全部纳入局部音域，保留高低音，边缘各留至少两个半音。
+        val range = pitchRange(group.map { it.midiNote })
+        val previousEnd = groups.getOrNull(index - 1)?.last()?.endMs ?: 0L
+        PitchDisplayPhrase(group.toList(), range, maxOf(previousEnd, group.first().startMs - 1000))
+    }
+}
+
+fun pitchDisplayPhraseAt(phrases: List<PitchDisplayPhrase>, positionMs: Long): PitchDisplayPhrase? {
+    if (phrases.isEmpty()) return null
+    var low = 0
+    var high = phrases.size
+    while (low < high) {
+        val middle = (low + high) ushr 1
+        if (phrases[middle].switchMs <= positionMs) low = middle + 1 else high = middle
+    }
+    return phrases[(low - 1).coerceAtLeast(0)]
+}
 
 private fun paddedRange(low: Float, high: Float): Pair<Float, Float> {
     val center = (low + high) / 2f

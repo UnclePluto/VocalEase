@@ -17,6 +17,26 @@ import org.junit.Test
 
 class HistoryRepositoryTest {
     @Test
+    fun `未提交会话由同一会话的本地稿恢复并保留实际录制时长`() {
+        val draft = local("s1", "d1", HistoryStatus.LOCAL_DRAFT)
+            .copy(durationSeconds = 8, expiresAtEpochMillis = 9000)
+        val server = listOf(remote("s1", HistoryStatus.UNSUBMITTED), remote("s2", HistoryStatus.UNSUBMITTED))
+        val item = mergeHistory(server, listOf(draft)).single()
+        assertEquals("d1", item.draftId)
+        assertEquals(8, item.durationSeconds)
+        assertEquals(9000L, item.expiresAtEpochMillis)
+        assertEquals("草稿", statusLabel(item.status))
+        assertTrue(mergeHistory(server, emptyList()).isEmpty())
+    }
+
+    @Test
+    fun `演示历史只显示标识不显示得分`() {
+        val item = mergeHistory(listOf(remote("s1", HistoryStatus.COMPLETED).copy(isMock = true)), emptyList()).single()
+        assertEquals(null, item.score)
+        assertTrue(item.isMock)
+    }
+
+    @Test
     fun `同一session不同draft只保留一行且本地暂态覆盖远端暂态`() = runBlocking {
         val repository = repository(
             local = listOf(local("s1", "d-new", HistoryStatus.UPLOADING)),

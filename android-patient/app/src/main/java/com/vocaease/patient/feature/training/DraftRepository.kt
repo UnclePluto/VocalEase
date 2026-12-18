@@ -88,8 +88,8 @@ class AccountScopedLocalReviewStore(
     override suspend fun enqueue(draftId: String): Boolean = storage.enqueueReviewDraft(draftId)
 
     override suspend fun prepareRerecord(draftId: String): ReviewDraftIdentity {
-        val reset = storage.prepareRerecord(draftId)
-        return ReviewDraftIdentity(reset.draftId, reset.songId, reset.sessionId, reset.creationKey)
+        val original = storage.prepareRerecord(draftId)
+        return ReviewDraftIdentity(original.draftId, original.songId, original.sessionId, original.creationKey)
     }
 
     override suspend fun delete(draftId: String) {

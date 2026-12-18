@@ -2,6 +2,10 @@
 
 VocaEase 是一个以唱歌训练辅助胃上嗳气治疗的全栈项目。本仓库交付医生后台、Django 共享服务和 Android 10+ 患者客户端，以及可替换真实算法的演示分析协议；不包含真实 AI 算法。
 
+## 录唱与回听升级（2026-12-16）
+
+[完整说明、曲目校准与验收入口](docs/singing-upgrade-20261216.md) 覆盖伴奏开唱、采样时刻音准提示、本机草稿、双轨回听和按录音计算的逐句反馈。部署需要执行新增的 `analysis.0007_recording_observations` 迁移并检查 FFmpeg。回听音效只在本机生效。原有模拟评分和临床模拟指标仍与录音反馈分开。
+
 ## Android 患者客户端
 
 患者使用档案绑定的手机号和原账号密码登录；首次登录仍需修改默认密码。手机号重复绑定多个有效患者时拒绝登录，需先核对档案。病历号继续用于档案标识。
@@ -10,18 +14,18 @@ VocaEase 是一个以唱歌训练辅助胃上嗳气治疗的全栈项目。本�
 
 客户端位于 `android-patient/`，要求 JDK 17、Android SDK（platform 29/37，compileSdk 37）并设置 `ANDROID_HOME`。应用面向 Android 10（API 29）及以上竖屏手机，运行时不依赖 GMS、Firebase、Google 登录或 Google 在线接口，主导航仅“去唱歌 / 我的”。
 
-依赖版本和校验文件已锁定。中国大陆开发环境应通过可访问的 Maven 代理或内部制品缓存先完成一次受控预热，再用严格校验和离线模式复跑；验证脚本本身不会下载依赖。debug 默认只允许模拟器通过 `http://10.0.2.2:8000/` 联调，release 必须显式提供完整 HTTPS 且以 `/` 结尾的 API 基址：
+依赖版本和校验文件已锁定。debug 和 release 默认均连接生产 API `https://vocaease-api.whestsun.com/`。调试时请勿向生产环境写入测试数据。正式包仅允许以 `/` 结尾的 HTTPS 根地址，发布验证脚本要求显式指定目标地址。
 
 ```bash
 export JAVA_HOME=/path/to/jdk-17
 export ANDROID_HOME=/path/to/android-sdk
 cd android-patient
 ./gradlew --dependency-verification strict :app:assembleDebug
-export VOCAEASE_API_BASE_URL=https://api.example.invalid/
+export VOCAEASE_API_BASE_URL=https://vocaease-api.whestsun.com/
 ./scripts/verify_release.sh
 ```
 
-本地服务端联调先按下文启动 Django，再安装 debug APK；Android 模拟器使用 `10.0.2.2` 访问宿主机。患者闭环定向验证：
+本地服务端联调先按下文启动 Django，再用 `./gradlew -PvocaeaseUseLocalApi=true :app:assembleDebug` 构建模拟器专用包，通过 `http://10.0.2.2:8000/` 访问宿主机。此开关仅作用于调试构建。患者闭环定向验证使用独立的模拟服务。
 
 ```bash
 ANDROID_SERIAL=emulator-5554 ./gradlew --offline :app:connectedDebugAndroidTest \

@@ -11,7 +11,7 @@ class PitchDetector {
         require(sampleRate > 0)
         val step = max(1, sampleRate / 8000)
         val rate = sampleRate.toDouble() / step
-        val frame = DoubleArray(pcm.size / step) { pcm[it * step] / 32768.0 }
+        val frame = analysisFrame(pcm, step)
         val maximum = min((rate / MIN_HZ).toInt(), frame.size / 2)
         if (maximum < 3 || frame.isEmpty()) return PitchSample(recordingMs, null, 0f)
         val rms = sqrt(frame.sumOf { it * it } / frame.size)
@@ -39,7 +39,43 @@ class PitchDetector {
         }
         return PitchSample(recordingMs, null, 0f)
     }
+    // 仅对分析副本滤波。对称 FIR 只计算抽取点，首尾裁去同样长度，保留采样窗中心。
+    private fun analysisFrame(pcm: ShortArray, step: Int): DoubleArray {
+        if (step == 1) return DoubleArray(pcm.size) { pcm[it] / 32768.0 }
+        val taps = when (step) {
+            6 -> FILTER_48K
+            5 -> FILTER_44K
+            else -> lowPass(step)
+        }
+        if (pcm.size < taps.size) return DoubleArray(0)
+        val size = (pcm.size - taps.size) / step + 1
+        val pad = (pcm.size - taps.size - (size - 1) * step) / 2
+        val half = taps.size / 2
+        return DoubleArray(size) { index ->
+            val left = pad + index * step
+            var value = pcm[left + half] * taps[half]
+            for (i in 0 until half) {
+                value += (pcm[left + i] + pcm[left + taps.lastIndex - i]) * taps[i]
+            }
+            value / 32768.0
+        }
+    }
+
     companion object {
+        private fun lowPass(step: Int): DoubleArray {
+            val radius = 5 * step
+            val cutoff = .34 / step
+            val kernel = DoubleArray(2 * radius + 1) { index ->
+                val n = index - radius
+                val sinc = if (n == 0) 2 * cutoff else sin(2 * PI * cutoff * n) / (PI * n)
+                sinc * (.54 + .46 * cos(PI * n / radius))
+            }
+            val scale = kernel.sum()
+            for (i in kernel.indices) kernel[i] /= scale
+            return kernel
+        }
+        private val FILTER_48K = lowPass(6)
+        private val FILTER_44K = lowPass(5)
         const val MIN_HZ = 65f
         const val MAX_HZ = 1000f
         const val MIN_RMS = .008

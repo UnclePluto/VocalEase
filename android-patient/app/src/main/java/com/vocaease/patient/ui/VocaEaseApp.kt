@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -88,6 +89,7 @@ import com.vocaease.patient.core.media.Media3PrivateVideoEngine
 import com.vocaease.patient.core.media.RecordingEnvironmentInterruptionCoordinator
 import com.vocaease.patient.feature.training.AccountScopedPreparationDraftStoreProvider
 import com.vocaease.patient.feature.training.AndroidReadinessSource
+import com.vocaease.patient.feature.training.LyricsRepository
 import com.vocaease.patient.feature.training.PreparationScreen
 import com.vocaease.patient.feature.training.PreparationViewModel
 import com.vocaease.patient.feature.training.SavedStatePreparationState
@@ -154,6 +156,7 @@ data class ProfileNavigation(
     val openTreatmentPlan: () -> Unit,
     val openPendingUploads: () -> Unit,
     val openSettings: () -> Unit,
+    val openReview: (String) -> Unit = {},
 )
 
 @Composable
@@ -167,6 +170,7 @@ fun VocaEaseApp(
                 AuthFlow(repository = container.authRepository) {
                     AuthenticatedApp(
                         initialRoute = AppRoute.Catalog,
+                        appUpdates = container.appUpdates,
                         preparationContent = { songId, onBack, onRecording ->
                             PreparationRoute(songId, onBack, onRecording)
                         },
@@ -179,6 +183,7 @@ fun VocaEaseApp(
             } else {
                 AuthenticatedApp(
                     initialRoute,
+                    appUpdates = container.appUpdates,
                     preparationContent = { songId, onBack, onRecording ->
                         PreparationRoute(songId, onBack, onRecording)
                     },
@@ -200,9 +205,10 @@ internal fun AuthenticatedApp(
     preparationContent: PreparationContent = { _, _, _ -> PlaceholderScreen("准备演唱") },
     recordingContent: RecordingContent = { _, _, _ -> PlaceholderScreen("正在录制") },
     reviewContent: ReviewContent = { _, _, _, _ -> PlaceholderScreen("本地回看") },
-    historyContent: HistoryContent = { onBack, onResult -> HistoryRoute(onBack, onResult) },
+    historyContent: HistoryContent? = null,
     resultContent: ResultContent = { sessionId, onBack -> ResultRoute(sessionId, onBack) },
     settingsContent: SettingsContent = { onBack -> SettingsRoute(onBack) },
+    appUpdates: com.vocaease.patient.feature.update.AppUpdateManager? = null,
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -211,6 +217,10 @@ internal fun AuthenticatedApp(
         (destination == null && initialRoute is AppRoute.Recording)
     val showBottomBar = destination?.isMainDestination()
         ?: (initialRoute == AppRoute.Catalog || initialRoute == AppRoute.Profile)
+    appUpdates?.let { manager ->
+        val safeForUpdate = showBottomBar || destination?.hasRoute<AppRoute.Settings>() == true
+        com.vocaease.patient.feature.update.AppUpdateHost(manager, safeForUpdate)
+    }
 
     Scaffold(
         containerColor = if (recordingRoute) Color(0xFF06100B) else AppBackground,
@@ -319,14 +329,14 @@ private fun AppNavHost(
     preparationContent: PreparationContent,
     recordingContent: RecordingContent,
     reviewContent: ReviewContent,
-    historyContent: HistoryContent,
+    historyContent: HistoryContent?,
     resultContent: ResultContent,
     settingsContent: SettingsContent,
 ) {
     NavHost(
         navController = navController,
         startDestination = initialRoute,
-        modifier = Modifier.fillMaxSize().padding(padding),
+        modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
     ) {
         composable<AppRoute.Login> { PlaceholderScreen("登录") }
         composable<AppRoute.ChangePassword> { PlaceholderScreen("修改密码") }
@@ -336,6 +346,7 @@ private fun AppNavHost(
         composable<AppRoute.Profile> {
             profileContent(
                 ProfileNavigation(
+                    openReview = { navController.navigate(AppRoute.Review(it)) },
                     openHistory = { navController.navigate(AppRoute.History) },
                     openResult = { sessionId -> navController.navigate(AppRoute.Result(sessionId)) },
                     openTreatmentPlan = { navController.navigate(AppRoute.TreatmentPlan) },
@@ -367,8 +378,10 @@ private fun AppNavHost(
                     } else navController.popBackStack()
                 },
                 { draftId ->
+                    val fromPreparation = navController.previousBackStackEntry?.destination?.hasRoute<AppRoute.Preparation>() == true
                     navController.navigate(AppRoute.Review(draftId)) {
-                        popUpTo(AppRoute.Recording(draftId)) { inclusive = true }
+                        if (fromPreparation) popUpTo<AppRoute.Preparation> { inclusive = true }
+                        else popUpTo(AppRoute.Recording(draftId)) { inclusive = true }
                     }
                 },
             )
@@ -393,9 +406,13 @@ private fun AppNavHost(
         composable<AppRoute.PendingUploads> { PendingUploadsRoute { navController.popBackStack() } }
         composable<AppRoute.TreatmentPlan> { PlaceholderScreen("治疗计划") }
         composable<AppRoute.History> {
-            historyContent(
-                { navController.popBackStack() },
-                { sessionId -> navController.navigate(AppRoute.Result(sessionId)) },
+            val back: () -> Unit = { navController.popBackStack() }
+            val result: (String) -> Unit = { navController.navigate(AppRoute.Result(it)) }
+            if (historyContent != null) historyContent(back, result)
+            else HistoryRoute(
+                back, result,
+                onReview = { navController.navigate(AppRoute.Review(it)) },
+                onPending = { navController.navigate(AppRoute.PendingUploads) },
             )
         }
         composable<AppRoute.Result> { entry ->
@@ -428,6 +445,7 @@ private fun SettingsRoute(onBack: () -> Unit) {
         onChooseRetain = settingsViewModel::chooseRetain,
         onChooseDelete = settingsViewModel::chooseDelete,
         onDismissLogout = settingsViewModel::dismissLogout,
+        updateContent = { container.appUpdates?.let { com.vocaease.patient.feature.update.AppUpdateSettings(it) } },
     )
 }
 
@@ -482,6 +500,7 @@ private fun ProfileRoute(navigation: ProfileNavigation) {
         onRetry = { scope.launch { profileViewModel.refresh() } },
         historyItems = historyState.items,
         onHistoryItemClick = navigation.openResult,
+        onReview = navigation.openReview,
     )
 }
 
@@ -506,7 +525,12 @@ private fun PendingUploadsRoute(onBack: () -> Unit) {
 }
 
 @Composable
-private fun HistoryRoute(onBack: () -> Unit, onResult: (String) -> Unit) {
+private fun HistoryRoute(
+    onBack: () -> Unit,
+    onResult: (String) -> Unit,
+    onReview: (String) -> Unit,
+    onPending: () -> Unit,
+) {
     val container = LocalAppContainer.current
     val storage = remember(container) { container.draftStorage.current() }
     val repository = remember(storage, container) {
@@ -528,6 +552,8 @@ private fun HistoryRoute(onBack: () -> Unit, onResult: (String) -> Unit) {
         onRetry = historyViewModel::retry,
         onLoadMore = historyViewModel::loadMore,
         onItemClick = onResult,
+        onReview = onReview,
+        onPending = onPending,
     )
 }
 
@@ -628,6 +654,10 @@ private fun ResultRoute(sessionId: String, onBack: () -> Unit) {
             resultViewModel.start()
         },
         onRetryAnalysis = { scope.launch { resultViewModel.retryAnalysis() } },
+        onSeekTo = if (privateVideoState is PrivateVideoState.Ready) { millis ->
+            playerView.player?.apply { seekTo(millis); play() }
+            Unit
+        } else null,
     )
 }
 
@@ -646,12 +676,13 @@ private fun PreparationRoute(
         container.mediaFactory.createPreviewSession()
     }
     val factory = remember(songId, container, activity) {
+        val lyrics = LyricsRepository { container.patientApi.songLyrics(it).data }
         viewModelFactory {
             initializer {
                 PreparationViewModel(
                     songId = songId,
                     songSource = VocaEasePreparationSongSource(container.patientApi),
-                    lyricsRepository = com.vocaease.patient.feature.training.LyricsRepository { container.patientApi.songLyrics(it).data },
+                    lyricsRepository = lyrics,
                     readinessSource = AndroidReadinessSource(
                         activity,
                         { permissionsRequested },
@@ -663,12 +694,13 @@ private fun PreparationRoute(
                     storageProvider = AccountScopedPreparationDraftStoreProvider(container.draftStorage),
                     sessionCreator = VocaEaseTrainingSessionCreator(container.patientApi),
                     savedState = SavedStatePreparationState(createSavedStateHandle()),
-                    countdownTick = { delay(1_000) },
+                    countdownTick = null,
                     idFactory = { UUID.randomUUID().toString() },
                     clock = container.clock::nowEpochMilliseconds,
                     dispatcher = container.dispatchers.io,
                     onPlaybackHandoff = { draftId, session ->
-                        container.recordingPlaybackHandoff.offer(draftId, session)
+                        val snapshot = lyrics.matchingSnapshot(songId, session.playbackBinding?.lyricsFingerprint)
+                        container.recordingPlaybackHandoff.offer(draftId, session, snapshot)
                     },
                     onPlaybackHandoffCancelled = container.recordingPlaybackHandoff::discard,
                 )
@@ -739,6 +771,7 @@ private fun PreparationRoute(
         onRetry = { scope.launch { viewModel.load() } },
         onPreviewToggle = { scope.launch { viewModel.togglePreview() } },
         onModeChange = { mode -> scope.launch { viewModel.switchPreviewMode(mode) } },
+        onTuningChange = { value -> scope.launch { viewModel.setTuning(value) } },
         onRetryPreview = { scope.launch { viewModel.retryPreview() } },
     )
 }
@@ -801,9 +834,14 @@ private fun RecordingRoute(
                     draftId,
                     coordinator,
                     AccountScopedRecordingDraftGateway(storage),
-                    // Task 7 已向患者展示 3、2、1；本页只完成状态机交接，避免重复等待。
-                    countdownTick = {},
-                    lyricsRepository = com.vocaease.patient.feature.training.LyricsRepository { container.patientApi.songLyrics(it).data },
+                    cameraStreaming = {
+                        previewView.previewStreamState.value == PreviewView.StreamState.STREAMING &&
+                            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                    },
+                    countdownTick = { delay(1_000) },
+                    lyricsRepository = LyricsRepository { id ->
+                        playback.preparedLyrics ?: container.patientApi.songLyrics(id).data
+                    },
                     referenceRepository = com.vocaease.patient.feature.training.ReferencePitchRepository { id, version -> container.patientApi.referencePitch(id, version).data },
                     dispatcher = container.dispatchers.io,
                 )
@@ -868,12 +906,17 @@ private fun RecordingRoute(
         onRetryReferencePitch = recordingViewModel::retryReferencePitch,
         onConfirmExit = { scope.launch { if (recordingViewModel.confirmExit()) onBack() } },
         onCancelExit = { scope.launch { recordingViewModel.cancelExit() } },
+        onPauseToggle = { scope.launch { recordingViewModel.togglePause() } },
+        onRequestRestart = { scope.launch { recordingViewModel.requestRestart() } },
+        onConfirmRestart = { scope.launch { if (recordingViewModel.confirmRestart()) onBack() } },
+        onCancelRestart = { scope.launch { recordingViewModel.cancelRestart() } },
         state = state,
         preview = {
             AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
         },
         onStop = { scope.launch { recordingViewModel.stop() } },
         onModeChange = { mode -> scope.launch { recordingViewModel.switchMode(mode) } },
+        onTuningChange = { value -> scope.launch { recordingViewModel.setTuning(value) } },
         onClose = leave,
     )
 }
@@ -915,6 +958,14 @@ private fun ReviewRoute(
         ActivityResultContracts.RequestPermission(),
     ) { }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, reviewViewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) reviewViewModel.onHostStopped()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     LaunchedEffect(reviewViewModel) { reviewViewModel.load() }
     LaunchedEffect(
         state.navigatePreparationSongId,
@@ -965,6 +1016,8 @@ private fun ReviewRoute(
         onRerecord = { scope.launch { reviewViewModel.rerecord() } },
         onDelete = { scope.launch { reviewViewModel.delete() } },
         onConfirm = { scope.launch { reviewViewModel.confirm() } },
+        onMix = { scope.launch { reviewViewModel.updateMix(it) } },
+        onRetryBacking = { scope.launch { reviewViewModel.retryBacking() } },
     )
 }
 

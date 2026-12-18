@@ -61,6 +61,17 @@ class ApiContractTest {
     }
 
     @Test
+    fun `聚合试听按需附带伴奏且保留原曲字段`() = runBlocking {
+        server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(
+            """{"code":"ok","message":"","request_id":"pair","data":{"url":"/source","expires_at":"2099-01-01T00:00:00Z","accompaniment":{"url":"/backing","expires_at":"2099-01-01T00:00:00Z","alignment_verified":true,"accompaniment_offset_ms":55}}}"""))
+        val pair = api().previewSong(SONG_ID, includeAccompaniment = true).data
+        assertEquals("/source", pair.url)
+        assertEquals("/backing", pair.accompaniment?.url)
+        assertEquals(55L, pair.accompaniment?.accompanimentOffsetMs)
+        assertEquals("/api/v1/patient/songs/$SONG_ID/preview/?track=source&include_accompaniment=true", server.takeRequest().path)
+    }
+
+    @Test
     fun `参考音高接受服务端的出处字段并显示绑定版本`() = runBlocking {
         val version = "10000000-0000-4000-8000-000000000001"
         server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(

@@ -19,3 +19,6 @@ web-admin/dist/
 server/.venv/
 deploy/releases/
 .playwright-cli/
+output/playwright/
+# 本地试唱用的授权歌曲资源，按脚本准备，不进入版本库。
+android-patient/app/src/debug/assets/chengdu-sample/

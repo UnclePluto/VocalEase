@@ -1,0 +1,280 @@
+package com.vocaease.patient.core.media
+
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** 两条音轨预先准备并同步播放，切换只改变音量。 */
+class DualTrackPreviewSession(
+    private val original: Track,
+    private val accompaniment: Track,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val grantSource: PreviewGrantSource? = null,
+) : PreviewSession {
+    class Track(val session: PreviewSession, val engine: PreviewEngine)
+
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val operations = Mutex()
+    private val closed = AtomicBoolean()
+    private val positionFloor = AtomicLong()
+    private val switchGeneration = AtomicLong()
+    private val preparationFailure = MutableStateFlow<PreviewState.Error?>(null)
+    private val mode = MutableStateFlow(SongPlaybackMode.ORIGINAL)
+    override val activeMode = mode.asStateFlow()
+    private val mutableState = MutableStateFlow<PreviewState>(PreviewState.Idle)
+    override val state = mutableState.asStateFlow()
+    override val tuning get() = original.session.tuning
+    override val playbackBinding get() = original.session.playbackBinding
+    override val currentPositionMillis: Long
+        get() {
+            val position = track(mode.value).session.currentPositionMillis
+            return positionFloor.updateAndGet { maxOf(it, position) }
+        }
+    private var synchronization: Job? = null
+
+    init {
+        applyVolumes()
+        scope.launch {
+            combine(original.session.state, accompaniment.session.state, mode, preparationFailure) { first, second, selected, failure ->
+                val active = if (selected == SongPlaybackMode.ORIGINAL) first else second
+                when {
+                    failure != null -> failure
+                    active is PreviewState.Error -> active
+                    active == PreviewState.Ended || active == PreviewState.Playing -> active
+                    // 录制已绑定后静音轨的错误不应覆盖主轨的播放、暂停和结束状态。
+                    playbackBinding != null -> active
+                    first is PreviewState.Error -> first
+                    second is PreviewState.Error -> second
+                    ready(first) && ready(second) -> PreviewState.Buffered
+                    first == PreviewState.Idle && second == PreviewState.Idle -> PreviewState.Idle
+                    else -> PreviewState.Buffering
+                }
+            }.collect { if (!closed.get()) mutableState.value = it }
+        }
+    }
+
+    override suspend fun prepare(songId: String) = withContext(dispatcher) {
+        operations.withLock {
+            check(!closed.get())
+            invalidateSwitch()
+            synchronization?.cancel()
+            preparationFailure.value = null
+            val prepared = withTimeoutOrNull(20_000) {
+                grantSource?.prepareTracks(songId)
+                coroutineScope {
+                    val first = async { original.session.prepare(songId) }
+                    val second = async { accompaniment.session.prepare(songId) }
+                    first.await()
+                    second.await()
+                }
+                awaitBothReady()
+            }
+            if (prepared != true) {
+                val failure = PreviewState.Error("原唱或伴奏加载失败，请重试")
+                preparationFailure.value = failure
+                if (!closed.get()) mutableState.value = failure
+                return@withLock
+            }
+            positionFloor.set(0)
+            applyVolumes()
+        }
+    }
+
+    override suspend fun play(): Boolean = withContext(dispatcher) {
+        operations.withLock {
+            if (closed.get() || preparationFailure.value != null) return@withLock false
+            invalidateSwitch()
+            val active = track(mode.value)
+            val muted = otherTrack()
+            if (!active.session.play()) return@withLock false
+            if (!muted.session.play() && playbackBinding == null) {
+                active.session.pause()
+                return@withLock false
+            }
+            synchronization?.cancel()
+            synchronization = scope.launch {
+                while (isActive) {
+                    delay(100)
+                    operations.withLock {
+                        if (track(mode.value).session.state.value == PreviewState.Playing) alignInactiveTrack()
+                    }
+                }
+            }
+            true
+        }
+    }
+
+    override suspend fun pause(): Boolean = withContext(dispatcher) {
+        operations.withLock {
+            if (closed.get()) return@withLock false
+            invalidateSwitch()
+            synchronization?.cancel()
+            val paused = track(mode.value).session.pause()
+            otherTrack().session.pause()
+            paused
+        }
+    }
+
+    override suspend fun rewindToStart(): Boolean = withContext(dispatcher) {
+        operations.withLock {
+            if (closed.get()) return@withLock false
+            invalidateSwitch()
+            synchronization?.cancel()
+            val first = original.session.rewindToStart()
+            val second = accompaniment.session.rewindToStart()
+            if (first && second) positionFloor.set(0)
+            first && second
+        }
+    }
+
+    private fun invalidateSwitch(): Long {
+        val generation = switchGeneration.incrementAndGet()
+        applyVolumes()
+        return generation
+    }
+
+    override suspend fun switchMode(mode: SongPlaybackMode): Boolean = withContext(dispatcher) {
+        val selected = this@DualTrackPreviewSession.mode
+        val generation = operations.withLock {
+            if (closed.get()) return@withContext false
+            val next = invalidateSwitch()
+            if (selected.value == mode) return@withContext true
+            next
+        }
+        val target = track(mode).session
+        var step = 0
+        try {
+            // 对齐 seek 或变速可能让静音轨短暂退回 Buffering。给它 250ms 恢复，
+            // 另留 50ms 做淡入淡出。等待和渐变间隔都在控制锁外，暂停、停止可抢占。
+            withTimeoutOrNull(300L) {
+                var result: Boolean? = null
+                while (result == null) {
+                    result = operations.withLock {
+                        if (closed.get() || generation != switchGeneration.get()) return@withLock false
+                        val active = track(selected.value).session
+                        val state = active.state.value
+                        if (terminal(state) || terminal(target.state.value) ||
+                            state == PreviewState.Idle || target.state.value == PreviewState.Idle) return@withLock false
+                        if (step == 0 && ready(state) && target.state.value == state) alignInactiveTrack()
+                        if (!ready(state) || target.state.value != state || active.state.value != state) {
+                            if (step > 0) applyVolumes()
+                            step = 0
+                        } else if (step == 5) {
+                            selected.value = mode
+                            return@withLock true
+                        } else {
+                            val gain = ++step / 5f
+                            original.engine.setVolume(if (mode == SongPlaybackMode.ORIGINAL) gain else 1 - gain)
+                            accompaniment.engine.setVolume(if (mode == SongPlaybackMode.ACCOMPANIMENT) gain else 1 - gain)
+                        }
+                        null
+                    }
+                    if (result == null) delay(10)
+                }
+                result
+            } == true
+        } finally {
+            // 只有本次请求还持有音量控制权时才能复位，避免覆盖随后点击的新模式。
+            if (!closed.get() && generation == switchGeneration.get()) applyVolumes()
+        }
+    }
+
+    override suspend fun rememberBinding(sessionId: String, binding: com.vocaease.patient.core.network.dto.PlaybackBindingDto) {
+        grantSource?.rememberBinding(sessionId, binding)
+    }
+
+    override suspend fun bindSession(sessionId: String): Boolean = withContext(dispatcher) {
+        operations.withLock {
+            if (closed.get()) return@withLock false
+            invalidateSwitch()
+            synchronization?.cancel()
+            original.session.pause()
+            accompaniment.session.pause()
+            val loaded = coroutineScope {
+                val first = async { original.session.bindSession(sessionId) }
+                val second = async { accompaniment.session.bindSession(sessionId) }
+                first.await() && second.await()
+            }
+            if (!loaded) return@withLock false
+            if (withTimeoutOrNull(20_000) { awaitBothReady() } != true) return@withLock false
+            val binding = original.session.playbackBinding
+            if (binding == null || binding != accompaniment.session.playbackBinding || closed.get()) return@withLock false
+            mode.value = SongPlaybackMode.ACCOMPANIMENT
+            positionFloor.set(0)
+            applyVolumes()
+            true
+        }
+    }
+
+    override suspend fun setTuning(value: PlaybackTuning): Boolean = withContext(dispatcher) {
+        operations.withLock {
+            if (closed.get()) return@withLock false
+            val previous = tuning.value
+            if (!original.session.setTuning(value)) return@withLock false
+            if (!accompaniment.session.setTuning(value)) {
+                original.session.setTuning(previous)
+                return@withLock false
+            }
+            true
+        }
+    }
+
+    private fun alignInactiveTrack() {
+        val active = track(mode.value)
+        val inactive = otherTrack()
+        if (!ready(inactive.session.state.value)) return
+        val difference = active.session.currentPositionMillis - inactive.session.currentPositionMillis
+        if (abs(difference) > 80) inactive.engine.seekTo((inactive.engine.currentPositionMillis + difference).coerceAtLeast(0))
+    }
+
+    private suspend fun awaitBothReady(): Boolean =
+        combine(original.session.state, accompaniment.session.state) { first, second ->
+            when {
+                ready(first) && ready(second) -> true
+                terminal(first) || terminal(second) -> false
+                else -> null
+            }
+        }.first { it != null } == true
+
+    private fun terminal(state: PreviewState) = state is PreviewState.Error || state == PreviewState.Released || state == PreviewState.Ended
+    private fun otherTrack() = if (mode.value == SongPlaybackMode.ORIGINAL) accompaniment else original
+
+    private fun track(mode: SongPlaybackMode) = if (mode == SongPlaybackMode.ORIGINAL) original else accompaniment
+    private fun ready(state: PreviewState) = state == PreviewState.Buffered || state == PreviewState.Playing
+    private fun applyVolumes() {
+        original.engine.setVolume(if (mode.value == SongPlaybackMode.ORIGINAL) 1f else 0f)
+        accompaniment.engine.setVolume(if (mode.value == SongPlaybackMode.ACCOMPANIMENT) 1f else 0f)
+    }
+
+    override fun release() {
+        if (!closed.compareAndSet(false, true)) return
+        mutableState.value = PreviewState.Released
+        scope.cancel()
+        original.session.release()
+        accompaniment.session.release()
+    }
+
+    override suspend fun awaitReleased() {
+        original.session.awaitReleased()
+        accompaniment.session.awaitReleased()
+    }
+}

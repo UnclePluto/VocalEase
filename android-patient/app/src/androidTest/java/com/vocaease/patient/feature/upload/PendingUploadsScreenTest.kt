@@ -13,10 +13,12 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.vocaease.patient.ui.theme.VocaEaseTheme
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -46,7 +48,7 @@ class PendingUploadsScreenTest {
         }
 
         composeRule.onNodeWithText("待上传记录").assertIsDisplayed()
-        composeRule.onNodeWithText("建议在录制后7天内完成上传；上传失败任务会保留，可继续重试").assertIsDisplayed()
+        composeRule.onNodeWithText("建议在录制后 7 天内完成上传。若上传失败，请根据任务提示处理。").assertIsDisplayed()
         composeRule.onNodeWithText("正在上传 37%").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("等待服务器确认").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("分析中").performScrollTo().assertIsDisplayed()
@@ -57,6 +59,24 @@ class PendingUploadsScreenTest {
         composeRule.onNodeWithText("分析结果").assertDoesNotExist()
         composeRule.onNodeWithText("评分").assertDoesNotExist()
         composeRule.onRoot().assertIsDisplayed()
+    }
+
+    @Test
+    fun 歌曲时长使用录音时间并且明确确认才会删除() {
+        var deleted = ""
+        val item = PendingUploadItem("d1", "茉莉花", "已暂停", 37, false, true, true, durationSeconds = 74)
+        composeRule.setContent {
+            VocaEaseTheme {
+                PendingUploadsScreen(PendingUploadsUiState(listOf(item)), {}, {}, {}, {}, { deleted = it })
+            }
+        }
+        composeRule.onNodeWithText("已录制 1:14").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("删除 茉莉花").performClick()
+        composeRule.onNodeWithText("保留录制").performClick()
+        composeRule.runOnIdle { assertEquals("", deleted) }
+        composeRule.onNodeWithContentDescription("删除 茉莉花").performClick()
+        composeRule.onNodeWithText("确认删除").performClick()
+        composeRule.runOnIdle { assertEquals("d1", deleted) }
     }
 
     @Test

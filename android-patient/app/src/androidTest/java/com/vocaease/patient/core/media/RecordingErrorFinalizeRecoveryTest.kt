@@ -71,7 +71,11 @@ class RecordingErrorFinalizeRecoveryTest {
             null,
         )
         val backend = RecoverableErrorBackend()
-        val capture = CameraXRecordingCapture(backend, Dispatchers.Unconfined)
+        val capture = PatientRecordingCapture(
+            CameraXRecordingCapture(backend, Dispatchers.Unconfined),
+            FixtureMicrophone(),
+            dispatcher = Dispatchers.Unconfined,
+        )
         val coordinator = DefaultRecordingCoordinator(
             capture = capture,
             playback = NoOpRecordingPlayback,
@@ -98,16 +102,34 @@ class RecordingErrorFinalizeRecoveryTest {
         coordinator.close()
     }
 
+    // CameraX 只写 AVC，独立麦克风写 AAC。模拟相机中断，保留真实合并和加密流程。
+    private class FixtureMicrophone : PatientMicrophone {
+        override fun start(output: File, onPcm: (PcmBlock) -> Unit) {
+            val encoder = PatientAudioEncoder(output, 48000)
+            try {
+                val pcm = ShortArray(1920)
+                onPcm(PcmBlock(pcm, 48000, 1_000_000_000L))
+                repeat(50) { encoder.write(pcm, pcm.size, it * 40_000L) }
+                encoder.finish(2_000_000L)
+            } finally {
+                encoder.release()
+            }
+        }
+        override suspend fun stop() = AudioCaptureResult(48000, 1_000_000_000L, 2000)
+        override fun release() = Unit
+    }
+
     private inner class RecoverableErrorBackend : CameraXBackend {
+        override val captureStartNanos = 1_000_000_000L
         lateinit var output: File
         private var callback: (CameraXBackendEvent) -> Unit = {}
         override suspend fun bind(selector: CameraSelector) {
             assertEquals(CameraSelector.DEFAULT_FRONT_CAMERA, selector)
         }
         override fun start(output: File, audioEnabled: Boolean, callback: (CameraXBackendEvent) -> Unit) {
-            assertTrue(audioEnabled)
+            assertFalse(audioEnabled)
             this.output = output
-            InstrumentationRegistry.getInstrumentation().context.assets.open("sample_avc_aac.mp4").use { input ->
+            InstrumentationRegistry.getInstrumentation().context.assets.open("sample_avc_only.mp4").use { input ->
                 output.outputStream().use(input::copyTo)
             }
             this.callback = callback

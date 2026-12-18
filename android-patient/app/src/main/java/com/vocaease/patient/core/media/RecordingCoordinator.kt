@@ -43,6 +43,9 @@ interface RecordingCapture {
 }
 
 interface RecordingPlayback {
+    val preparedLyrics: com.vocaease.patient.core.network.dto.SongLyricsDto? get() = null
+    val tuning: StateFlow<PlaybackTuning> get() = MutableStateFlow(PlaybackTuning())
+    suspend fun setTuning(value: PlaybackTuning): Boolean = false
     val playbackBinding: com.vocaease.patient.core.network.dto.PlaybackBindingDto? get() = null
     val activeMode: kotlinx.coroutines.flow.StateFlow<SongPlaybackMode> get() = kotlinx.coroutines.flow.MutableStateFlow(SongPlaybackMode.ACCOMPANIMENT)
     val playbackState: kotlinx.coroutines.flow.StateFlow<PreviewState> get() = kotlinx.coroutines.flow.MutableStateFlow(PreviewState.Playing)
@@ -53,6 +56,7 @@ interface RecordingPlayback {
     suspend fun resume(): Boolean = false
     fun stop()
     fun setOnEnded(listener: () -> Unit) = Unit
+    fun setOnPlaybackError(listener: () -> Unit) = Unit
 }
 
 interface RecordingTempFiles {
@@ -74,6 +78,8 @@ fun interface RecordingArtifactPublisher {
 }
 
 interface RecordingCoordinator : AutoCloseable {
+    val tuning: StateFlow<PlaybackTuning> get() = MutableStateFlow(PlaybackTuning())
+    suspend fun setTuning(value: PlaybackTuning): Boolean = false
     val pitch: StateFlow<PitchSample> get() = MutableStateFlow(PitchSample(0,null,0f))
     val activeMode: StateFlow<SongPlaybackMode> get() = MutableStateFlow(SongPlaybackMode.ACCOMPANIMENT)
     val playbackBinding: com.vocaease.patient.core.network.dto.PlaybackBindingDto? get() = null
@@ -101,21 +107,35 @@ class DefaultRecordingCoordinator(
     private val publisher: RecordingArtifactPublisher,
     private val persistMetadata: suspend (String, PlaybackMetadata) -> Unit = { _, _ -> },
 ) : RecordingCoordinator {
+    override val tuning get() = playback.tuning
+    override suspend fun setTuning(value: PlaybackTuning): Boolean = mutex.withLock {
+        if (closed.get() || (machine.state !is RecordingState.Recording && machine.state !is RecordingState.Paused)) return@withLock false
+        recordAnchor()
+        if (machine.state !is RecordingState.Recording && machine.state !is RecordingState.Paused) return@withLock false
+        val applied = try { playback.setTuning(value) }
+        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (_: Exception) { false }
+        if (!applied) return@withLock false
+        recordAnchor()
+        machine.state is RecordingState.Recording || machine.state is RecordingState.Paused
+    }
     override val pitch get() = capture.pitch
     override val activeMode get() = playback.activeMode
     override val playbackBinding get() = playback.playbackBinding
-    private var metadataRecorder: PlaybackMetadataRecorder? = null
+    @Volatile private var metadataRecorder: PlaybackMetadataRecorder? = null
     override val anchors get() = metadataRecorder?.snapshot()?.anchors ?: emptyList()
     private var metadataJob: kotlinx.coroutines.Job? = null
     override suspend fun switchMode(mode: SongPlaybackMode): Boolean {
         val result = playback.switchMode(mode)
-        if(result) mutex.withLock { recordAnchor() }
+        if (result) mutex.withLock {
+            if (!closed.get() && machine.state is RecordingState.Recording) recordAnchor()
+        }
         return result
     }
     private suspend fun recordAnchor() {
         metadataRecorder?.let { recorder ->
             try {
-                recorder.record(recordingDurationMillis,playbackPositionMillis,activeMode.value,playback.playbackState.value is PreviewState.Playing)
+                recorder.record(recordingDurationMillis,playbackPositionMillis,activeMode.value,playback.playbackState.value is PreviewState.Playing,tuning.value)
                 persistMetadata(requireNotNull(draftId),recorder.snapshot())
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -159,6 +179,7 @@ class DefaultRecordingCoordinator(
     init {
         capture.listener = ::onCaptureEvent
         playback.setOnEnded { callbackScope.launch { onPlaybackEnded() } }
+        playback.setOnPlaybackError { callbackScope.launch { interrupt(RecordingInterruption.AUDIO) } }
     }
 
     override suspend fun takeOver(draftId: String) = mutex.withLock {
@@ -296,8 +317,9 @@ class DefaultRecordingCoordinator(
                         playback.play()
                         playbackBinding?.let { binding ->
                             if(binding.sourceAssetId != null && binding.accompanimentAssetId != null) {
-                                metadataRecorder=PlaybackMetadataRecorder(48000,binding.sourceAssetId,binding.accompanimentAssetId,binding.referenceVersion)
-                                metadataRecorder!!.record(0,offset,activeMode.value,false)
+                                metadataRecorder = PlaybackMetadataRecorder(
+                                    48000, binding.sourceAssetId, binding.accompanimentAssetId, binding.referenceVersion
+                                ).apply { record(0, offset, activeMode.value, false, tuning.value) }
                                 metadataJob=callbackScope.launch {
                                     var lastPlaying: Boolean? = null;var lastCalibration=0L
                                     while(!closed.get()) {
@@ -365,7 +387,7 @@ class DefaultRecordingCoordinator(
     }
 
     private fun requestStop(playbackEnded: Boolean = false) {
-        metadataRecorder?.record(recordingDurationMillis,playbackPositionMillis,activeMode.value,playback.playbackState.value is PreviewState.Playing)
+        metadataRecorder?.record(recordingDurationMillis,playbackPositionMillis,activeMode.value,playback.playbackState.value is PreviewState.Playing,tuning.value)
         if (machine.state !is RecordingState.Recording && machine.state !is RecordingState.Paused && machine.state !== RecordingState.Finalizing) return
         snapshotRecordingDuration()
         update(if (playbackEnded) RecordingEvent.PlaybackEnded else RecordingEvent.StopRequested)

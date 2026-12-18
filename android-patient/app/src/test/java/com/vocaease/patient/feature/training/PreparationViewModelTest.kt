@@ -21,6 +21,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PreparationViewModelTest {
+    @Test fun endedPreviewRemainsEligibleForTrainingAndCanReplayFromStart() = runBlocking {
+        val preview = FakePreviewSession()
+        val model = viewModel(FakePreparationStore(), FakeSessionCreator { createdSession() }, preview = preview)
+        model.load()
+        assertEquals(4321L, model.state.value.previewPositionMillis)
+        preview.emit(PreviewState.Ended)
+        assertTrue(model.state.value.preflight.canStart)
+        assertTrue(model.togglePreview())
+        assertEquals(1, preview.rewindCount)
+        assertEquals(0L, model.state.value.previewPositionMillis)
+    }
+
     @Test
     fun `准备页读取歌词并可单独重试且不影响演唱门禁`() = runBlocking {
         var failed = true

@@ -18,7 +18,8 @@ import com.vocaease.patient.feature.history.AnalysisCheckpoint
 import com.vocaease.patient.feature.history.AnalysisStatus
 import com.vocaease.patient.feature.history.HistoryLocalRecord
 import com.vocaease.patient.feature.history.HistoryStatus
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class StaleAccountScopeException internal constructor() : IllegalStateException("当前账户存储已失效")
 class SessionBindingMismatchException internal constructor() : IllegalArgumentException("服务端会话与本地草稿不一致")
@@ -114,7 +115,7 @@ class AccountScopedDraftStorage internal constructor(
     fun onLeaseInvalidated(listener: () -> Unit): AccountLeaseListenerRegistration =
         session.addLeaseChangedListener { if (session.current() !== lease) listener() }
 
-    suspend fun savePlaybackMetadata(draftId:String,metadata:PlaybackMetadata) = checked {
+    suspend fun savePlaybackMetadata(draftId:String,metadata:PlaybackMetadata) = checkedMedia {
         val bytes=Json.encodeToString(metadata).toByteArray(Charsets.UTF_8)
         require(bytes.size<=1024*1024)
         val prior=database.draftDao().find(lease.patientId,draftId) ?: throw ReviewMediaInvalidException()
@@ -127,9 +128,9 @@ class AccountScopedDraftStorage internal constructor(
         bytes.fill(0)
     }
 
-    suspend fun loadPlaybackMetadata(draftId:String):PlaybackMetadata? = checked {
+    suspend fun loadPlaybackMetadata(draftId:String):PlaybackMetadata? = checkedMedia {
         val draft=database.draftDao().find(lease.patientId,draftId) ?: throw ReviewMediaInvalidException()
-        val path=draft.playbackMetadataPath ?: return@checked null
+        val path=draft.playbackMetadataPath ?: return@checkedMedia null
         require(draft.playbackMetadataVersion==1)
         fileStore.open(lease.patientId,path).use { reader ->
             require(reader.length in 1..1024*1024)
@@ -177,7 +178,7 @@ class AccountScopedDraftStorage internal constructor(
         }
     }
 
-    suspend fun loadReviewDraft(draftId: String): AccountScopedReviewDraftSnapshot = checked {
+    suspend fun loadReviewDraft(draftId: String): AccountScopedReviewDraftSnapshot = checkedMedia {
         val draft = database.draftDao().find(lease.patientId, draftId) ?: throw ReviewMediaInvalidException()
         if (draft.state !in setOf(DraftState.REVIEW_READY, DraftState.INTERRUPTED)) {
             throw ReviewMediaInvalidException()
@@ -185,7 +186,7 @@ class AccountScopedDraftStorage internal constructor(
         val media = database.mediaDao().findAll(lease.patientId, draftId)
         if (media.size != 2 || media.map { it.type }.toSet() != setOf(MediaType.VIDEO, MediaType.AUDIO)) {
             if (draft.state == DraftState.INTERRUPTED) {
-                return@checked AccountScopedReviewDraftSnapshot(
+                return@checkedMedia AccountScopedReviewDraftSnapshot(
                     draft.draftId, draft.songId, draft.sessionId, draft.creationKey,
                     draft.state, draft.durationMs, emptyList(),
                 )
@@ -196,7 +197,7 @@ class AccountScopedDraftStorage internal constructor(
             val expectedMime = if (entity.type == MediaType.VIDEO) "video/mp4" else "audio/mp4"
             if (entity.mimeType != expectedMime || entity.validationState != MediaValidationState.VALID || entity.sizeBytes <= 0) {
                 if (draft.state == DraftState.INTERRUPTED) {
-                    return@checked AccountScopedReviewDraftSnapshot(
+                    return@checkedMedia AccountScopedReviewDraftSnapshot(
                         draft.draftId, draft.songId, draft.sessionId, draft.creationKey,
                         draft.state, draft.durationMs, emptyList(),
                     )
@@ -210,7 +211,7 @@ class AccountScopedDraftStorage internal constructor(
                     lease.patientId, draftId, entity.type, MediaValidationState.INVALID,
                 )
                 if (draft.state == DraftState.INTERRUPTED) {
-                    return@checked AccountScopedReviewDraftSnapshot(
+                    return@checkedMedia AccountScopedReviewDraftSnapshot(
                         draft.draftId, draft.songId, draft.sessionId, draft.creationKey,
                         draft.state, draft.durationMs, emptyList(),
                     )
@@ -237,11 +238,11 @@ class AccountScopedDraftStorage internal constructor(
         )
     }
 
-    suspend fun enqueueReviewDraft(draftId: String): Boolean = checked {
+    suspend fun enqueueReviewDraft(draftId: String): Boolean = checkedMedia {
         val initial = database.draftDao().find(lease.patientId, draftId) ?: throw ReviewMediaInvalidException()
         if (initial.state == DraftState.READY_TO_UPLOAD) {
             check(database.uploadDao().find(lease.patientId, draftId) != null) { "上传入口缺失" }
-            return@checked false
+            return@checkedMedia false
         }
         if (initial.state != DraftState.REVIEW_READY) throw ReviewMediaInvalidException()
         val verifiedMedia = database.mediaDao().findAll(lease.patientId, draftId)
@@ -290,46 +291,23 @@ class AccountScopedDraftStorage internal constructor(
         }
     }
 
+    /** 返回原稿的身份供重唱导航使用。新录制从歌曲准备页创建独立的草稿和服务端会话。 */
     suspend fun prepareRerecord(draftId: String): DraftSnapshot = checked {
-        val draft = database.draftDao().find(lease.patientId, draftId) ?: throw ReviewMediaInvalidException()
-        if (draft.state !in setOf(DraftState.REVIEW_READY, DraftState.INTERRUPTED)) {
-            throw ReviewMediaInvalidException()
-        }
-        val media = database.withTransaction {
-            val current = database.draftDao().find(lease.patientId, draftId) ?: throw ReviewMediaInvalidException()
-            if (current.sessionId != draft.sessionId || current.creationKey != draft.creationKey ||
-                current.state !in setOf(DraftState.REVIEW_READY, DraftState.INTERRUPTED)
-            ) throw ReviewMediaInvalidException()
-            database.mediaDao().updateAllValidation(lease.patientId, draftId, MediaValidationState.INVALID)
-            database.mediaDao().findAll(lease.patientId, draftId)
-        }
-        fileStore.revokeEncryptedMediaReaders(lease.patientId, media.map { it.encryptedRelativePath }.toSet())
-        media.forEach { fileStore.deleteEncryptedMedia(lease.patientId, it.encryptedRelativePath) }
-        draft.playbackMetadataPath?.let { fileStore.deleteEncryptedMedia(lease.patientId,it) }
-        database.draftDao().clearPlaybackMetadata(lease.patientId,draftId)
         database.withTransaction {
-            val current = database.draftDao().find(lease.patientId, draftId) ?: throw ReviewMediaInvalidException()
-            if (current.sessionId != draft.sessionId || current.creationKey != draft.creationKey ||
-                current.state !in setOf(DraftState.REVIEW_READY, DraftState.INTERRUPTED)
-            ) throw ReviewMediaInvalidException()
-            database.mediaDao().deleteAll(lease.patientId, draftId)
-            check(database.draftDao().updateState(lease.patientId, draftId, DraftState.RECORDING, 0, null) == 1) {
-                "重录状态未持久化"
+            val draft = database.draftDao().find(lease.patientId, draftId) ?: throw ReviewMediaInvalidException()
+            if (draft.state !in setOf(DraftState.REVIEW_READY, DraftState.INTERRUPTED)) {
+                throw ReviewMediaInvalidException()
             }
-            val preparation = database.preparationDraftDao().find(lease.patientId, draftId)
-            if (preparation?.status == PreparationDraftStatus.HANDED_OFF) {
-                check(database.preparationDraftDao().prepareRerecord(lease.patientId, draftId, draft.sessionId) == 1) {
-                    "重录准备状态未持久化"
-                }
-            }
+            database.preparationDraftDao().detachFinished(lease.patientId, draft.songId)
+            DraftSnapshot(
+                draft.draftId, draft.songId, draft.sessionId, draft.creationKey, draft.state,
+                draft.durationMs, draft.createdAt, draft.expiresAt, draft.interruptionReason,
+            )
         }
-        database.draftDao().find(lease.patientId, draftId)?.let {
-            DraftSnapshot(it.draftId, it.songId, it.sessionId, it.creationKey, it.state, it.durationMs, it.createdAt, it.expiresAt, it.interruptionReason)
-        } ?: throw ReviewMediaInvalidException()
     }
 
-    suspend fun deleteReviewDraft(draftId: String) = checked {
-        val draft = database.draftDao().find(lease.patientId, draftId) ?: return@checked
+    suspend fun deleteReviewDraft(draftId: String) = checkedMedia {
+        val draft = database.draftDao().find(lease.patientId, draftId) ?: return@checkedMedia
         if (draft.state !in setOf(DraftState.RECORDING, DraftState.REVIEW_READY, DraftState.INTERRUPTED)) {
             throw ReviewMediaInvalidException()
         }
@@ -386,16 +364,28 @@ class AccountScopedDraftStorage internal constructor(
     }
 
     suspend fun findPreparationDraft(draftId: String): PreparationDraftSnapshot? = checked {
-        database.preparationDraftDao().find(lease.patientId, draftId)?.toSnapshot(accountScopeHash)
+        database.withTransaction {
+            val dao = database.preparationDraftDao()
+            val current = dao.find(lease.patientId, draftId) ?: return@withTransaction null
+            // SavedStateHandle 可能仍指向一条在交接确认前已被中断的旧准备记录。
+            if (current.activeSongId != null && current.serverSessionId != null &&
+                dao.detachFinished(lease.patientId, current.songId) > 0
+            ) dao.find(lease.patientId, draftId)?.toSnapshot(accountScopeHash)
+            else current.toSnapshot(accountScopeHash)
+        }
     }
 
     suspend fun findActivePreparationDraft(songId: String): PreparationDraftSnapshot? = checked {
-        database.preparationDraftDao().findActive(lease.patientId, songId)?.toSnapshot(accountScopeHash)
+        database.withTransaction {
+            database.preparationDraftDao().detachFinished(lease.patientId, songId)
+            database.preparationDraftDao().findActive(lease.patientId, songId)?.toSnapshot(accountScopeHash)
+        }
     }
 
     suspend fun findOrCreatePreparationDraft(candidate: PreparationDraftSnapshot): PreparationDraftSnapshot = checked {
         require(candidate.accountScopeHash == accountScopeHash) { "账户作用域不匹配" }
         database.withTransaction {
+            database.preparationDraftDao().detachFinished(lease.patientId, candidate.songId)
             database.preparationDraftDao().findActive(lease.patientId, candidate.songId)?.toSnapshot(accountScopeHash)
                 ?: run {
                     insertPreparationEntity(candidate)
@@ -477,7 +467,9 @@ class AccountScopedDraftStorage internal constructor(
             }
             val recordingDraft = database.draftDao().find(lease.patientId, draftId)
                 ?: throw SessionBindingMismatchException()
-            if (recordingDraft.sessionId != serverSessionId || recordingDraft.songId != preparation.songId) {
+            if (recordingDraft.state != DraftState.RECORDING || recordingDraft.sessionId != serverSessionId ||
+                recordingDraft.songId != preparation.songId
+            ) {
                 throw SessionBindingMismatchException()
             }
             check(database.preparationDraftDao().markHandoffPending(lease.patientId, draftId, serverSessionId) == 1)
@@ -558,7 +550,7 @@ class AccountScopedDraftStorage internal constructor(
         targetState: DraftState,
         interruptionReason: String?,
         publicationActive: () -> Boolean,
-    ) = checked {
+    ) = checkedMedia {
         require(targetState in setOf(DraftState.REVIEW_READY, DraftState.INTERRUPTED))
         check(publicationActive()) { "录制发布已取消" }
         require(durationMs > 0) { "录制时长无效" }
@@ -620,7 +612,7 @@ class AccountScopedDraftStorage internal constructor(
         }
     }
 
-    suspend fun markRecordingInterrupted(draftId: String, durationMs: Long, reason: String) = checked {
+    suspend fun markRecordingInterrupted(draftId: String, durationMs: Long, reason: String) = checkedMedia {
         require(reason.isNotBlank() && reason.length <= 256)
         val encryptedToDelete = database.withTransaction {
             val draft = database.draftDao().find(lease.patientId, draftId) ?: error("草稿不存在")
@@ -686,17 +678,16 @@ class AccountScopedDraftStorage internal constructor(
     }
 
     suspend fun loadPendingHistoryRecords(): List<HistoryLocalRecord> = checked {
-        database.uploadDao().observeAll(lease.patientId).first().mapNotNull { job ->
-            val draft = database.draftDao().find(lease.patientId, job.draftId) ?: return@mapNotNull null
-            val preparation = database.preparationDraftDao().find(lease.patientId, job.draftId) ?: return@mapNotNull null
-            if (draft.sessionId != preparation.serverSessionId) return@mapNotNull null
+        database.draftDao().history(lease.patientId).map { row ->
             HistoryLocalRecord(
-                sessionId = draft.sessionId,
-                draftId = draft.draftId,
-                songTitle = preparation.songTitle,
-                artist = preparation.songArtist,
-                durationSeconds = preparation.songDurationSeconds,
-                status = when (job.pipelineStage) {
+                sessionId = row.sessionId,
+                draftId = row.draftId,
+                songTitle = row.title,
+                artist = row.artist,
+                durationSeconds = row.durationMs.takeIf { it > 0 }
+                    ?.let { (it / 1_000L).coerceIn(1, Int.MAX_VALUE.toLong()).toInt() },
+                status = when (row.stage) {
+                    null -> if (row.state == DraftState.REVIEW_READY) HistoryStatus.LOCAL_DRAFT else HistoryStatus.INTERRUPTED
                     UploadPipelineStage.PAUSED -> HistoryStatus.QUEUED
                     UploadPipelineStage.WAITING_NETWORK -> HistoryStatus.WAITING_NETWORK
                     UploadPipelineStage.REQUESTING_AUDIO_GRANT,
@@ -711,12 +702,8 @@ class AccountScopedDraftStorage internal constructor(
                     UploadPipelineStage.ANALYZING -> HistoryStatus.ANALYZING
                     UploadPipelineStage.FAILED -> HistoryStatus.UPLOAD_FAILED
                 },
-                updatedAtEpochMillis = maxOf(
-                    draft.createdAt,
-                    job.nextRetryAt ?: 0,
-                    job.audioConfirmedAt ?: 0,
-                    job.videoConfirmedAt ?: 0,
-                ),
+                updatedAtEpochMillis = row.createdAt,
+                expiresAtEpochMillis = row.expiresAt.takeIf { row.stage == null },
             )
         }
     }
@@ -1050,6 +1037,10 @@ class AccountScopedDraftStorage internal constructor(
         database.withTransaction { database.draftDao().deleteAll(lease.patientId) }
         fileStore.destroyAccountEncryption(lease.patientId)
     }
+
+    // UI 直接调用挂起方法时仍可能在主线程。整文件认证、密钥访问与清理都在 IO 执行。
+    private suspend fun <T> checkedMedia(block: suspend () -> T): T =
+        withContext(Dispatchers.IO) { checked(block) }
 
     private suspend fun <T> checked(block: suspend () -> T): T {
         return session.withCurrentLease(lease) {

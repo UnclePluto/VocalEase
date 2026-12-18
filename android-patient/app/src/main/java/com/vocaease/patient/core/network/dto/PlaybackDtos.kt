@@ -16,6 +16,7 @@ data class PlaybackBindingDto(
     @SerialName("accompaniment_preview_asset_id") val accompanimentPreviewAssetId: String? = null,
     @SerialName("alignment_verified") val alignmentVerified:Boolean=false,
     @SerialName("accompaniment_offset_ms") val accompanimentOffsetMs:Long?=null,
+    @SerialName("lyrics_fingerprint") val lyricsFingerprint: String? = null,
 )
 
 @Serializable

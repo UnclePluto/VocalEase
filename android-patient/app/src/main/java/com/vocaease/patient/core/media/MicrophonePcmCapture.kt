@@ -5,7 +5,11 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
 
-data class PcmBlock(val samples: ShortArray, val sampleRate: Int, val firstSampleNanos: Long)
+data class PcmBlock(val samples: ShortArray, val sampleRate: Int, val firstSampleNanos: Long) {
+    // YIN 使用整个采样窗，时间戳取窗中心。编码起点仍严格使用首个样本。
+    fun centerMillisSince(originNanos: Long): Long =
+        ((firstSampleNanos - originNanos + samples.size * 500_000_000L / sampleRate) / 1_000_000L).coerceAtLeast(0)
+}
 data class AudioCaptureResult(val sampleRate: Int, val captureStartNanos: Long, val durationMillis: Long)
 interface PatientMicrophone {
     var onFailure: (Throwable) -> Unit get() = {}
@@ -50,8 +54,9 @@ class MicrophonePcmCapture : PatientMicrophone {
                         origin = if (audio.getTimestamp(stamp, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS) stamp.nanoTime - stamp.framePosition * 1_000_000_000L / rate else startEstimate
                     }
                     recordingGate.encode(count) { frames ->
-                        activeEncoder.write(buffer, count, frames * 1_000_000L / rate)
+                        // 先交给可丢弃旧帧的检测通道，不让 AAC 输出等待进入本帧提示延迟。
                         onPcm(PcmBlock(buffer.copyOf(count), rate, origin!! + frames * 1_000_000_000L / rate))
+                        activeEncoder.write(buffer, count, frames * 1_000_000L / rate)
                     }
                 }
                 val frames = recordingGate.frameCount
@@ -97,10 +102,13 @@ internal class PcmRecordingGate {
     val frameCount: Long @Synchronized get() = frames
     @Synchronized fun pause() { paused = true }
     @Synchronized fun resume() { paused = false }
-    @Synchronized fun encode(count: Int, write: (Long) -> Unit): Boolean {
-        if (paused) return false
-        write(frames)
-        frames += count
+    fun encode(count: Int, write: (Long) -> Unit): Boolean {
+        // 采集只有一个写线程。锁内只确认这一块归属，暂停无需等待音频编码或磁盘写入。
+        val firstFrame = synchronized(this) {
+            if (paused) return false
+            frames.also { frames += count }
+        }
+        write(firstFrame)
         return true
     }
 }

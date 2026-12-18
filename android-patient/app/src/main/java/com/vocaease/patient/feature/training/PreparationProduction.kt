@@ -15,8 +15,12 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.SavedStateHandle
+import com.vocaease.patient.BuildConfig
 import com.vocaease.patient.core.media.PreviewGrant
 import com.vocaease.patient.core.media.PreviewGrantSource
+import com.vocaease.patient.core.media.SongPlaybackMode
+import com.vocaease.patient.core.network.dto.PlaybackBindingDto
+import com.vocaease.patient.core.network.dto.PrivateUrlDto
 import com.vocaease.patient.core.network.NetworkContractException
 import com.vocaease.patient.core.network.PatientApi
 import com.vocaease.patient.core.network.dto.CreateSessionRequestDto
@@ -24,7 +28,10 @@ import com.vocaease.patient.core.network.dto.asInstant
 import com.vocaease.patient.core.network.dto.toDomain
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.util.concurrent.TimeUnit
 
 class VocaEasePreparationSongSource(
@@ -39,25 +46,58 @@ class VocaEasePreparationSongSource(
 
 class VocaEasePreviewGrantSource(
     private val api: PatientApi,
+    baseUrl: String = BuildConfig.API_BASE_URL,
 ) : PreviewGrantSource {
+    private val apiBaseUrl = baseUrl.toHttpUrl()
+    // 每个播放器持有独立实例。仅复用该会话不可变的媒体绑定，授权 URL 仍按轨获取与刷新。
+    private val bindingMutex = Mutex()
+    private var cachedBinding: Pair<String, PlaybackBindingDto>? = null
+    private val initialGrants = java.util.concurrent.ConcurrentHashMap<Pair<String, SongPlaybackMode>, PrivateUrlDto>()
+
+    override suspend fun prepareTracks(songId: String) {
+        initialGrants.clear()
+        val pair = api.previewSongPair(songId).data
+        initialGrants[songId to SongPlaybackMode.ORIGINAL] = pair.copy(accompaniment = null)
+        pair.accompaniment?.let { initialGrants[songId to SongPlaybackMode.ACCOMPANIMENT] = it }
+    }
+
+    override suspend fun rememberBinding(sessionId: String, binding: PlaybackBindingDto) {
+        if (binding.sourceAssetId.isNullOrBlank() || binding.accompanimentAssetId.isNullOrBlank()) return
+        bindingMutex.withLock { cachedBinding = sessionId to binding }
+    }
+
+    private suspend fun sessionBinding(sessionId: String) = bindingMutex.withLock {
+        cachedBinding?.takeIf { it.first == sessionId }?.second ?: run {
+            val session = api.session(sessionId).data
+            if (session.id != sessionId) throw NetworkContractException("播放会话不匹配")
+            val binding = session.playback ?: throw NetworkContractException("会话缺少媒体快照")
+            cachedBinding = sessionId to binding
+            binding
+        }
+    }
+
+    private fun playbackUrl(url: String): String = apiBaseUrl.resolve(url)?.toString()
+        ?: throw NetworkContractException("音频地址无效")
+
     override suspend fun fetch(songId: String): PreviewGrant = fetch(songId, com.vocaease.patient.core.media.SongPlaybackMode.ORIGINAL, null)
     override suspend fun fetch(songId: String, mode: com.vocaease.patient.core.media.SongPlaybackMode, sessionId: String?): PreviewGrant {
         if (sessionId == null) {
-            val grant=api.previewSong(songId,mode.wire).data
+            // 聚合响应只消费一次。旧服务端没有嵌套伴奏、或签名过期时按轨重新授权。
+            val grant = initialGrants.remove(songId to mode) ?: api.previewSong(songId, mode.wire).data
             val offset=if(mode==com.vocaease.patient.core.media.SongPlaybackMode.ACCOMPANIMENT) {
                 if (grant.alignmentVerified) grant.accompanimentOffsetMs ?: throw NetworkContractException("伴奏同步数据不完整") else 0L
             } else 0L
             val url=grant.toDomain()
-            return PreviewGrant(url.url,url.expiresAt,timelineOffsetMillis=offset)
+            return PreviewGrant(playbackUrl(url.url),url.expiresAt,timelineOffsetMillis=offset)
         }
-        val binding = api.session(sessionId).data.playback ?: error("会话缺少媒体快照")
+        val binding = sessionBinding(sessionId)
         val grant = api.sessionSongPlayback(sessionId, mode.wire).data
         val expected = if (mode == com.vocaease.patient.core.media.SongPlaybackMode.ORIGINAL) binding.sourceAssetId else binding.accompanimentAssetId
-        require(grant.assetId.isNotBlank() && grant.assetId == expected) { "会话媒体版本不一致" }
+        if (grant.assetId.isBlank() || grant.assetId != expected) throw NetworkContractException("会话媒体版本不一致")
         val offset=if(mode==com.vocaease.patient.core.media.SongPlaybackMode.ACCOMPANIMENT) {
             if (binding.alignmentVerified) binding.accompanimentOffsetMs ?: throw NetworkContractException("会话伴奏同步数据不完整") else 0L
         } else 0L
-        return PreviewGrant(grant.url, grant.expiresAt.asInstant("grant.expires_at"), grant.assetId, binding,offset)
+        return PreviewGrant(playbackUrl(grant.url), grant.expiresAt.asInstant("grant.expires_at"), grant.assetId, binding,offset)
     }
 }
 
@@ -69,6 +109,7 @@ class VocaEaseTrainingSessionCreator(
         return CreatedTrainingSession(
             sessionId = session.id,
             patientId = session.patient.id,
+            playback = session.playback,
             song = PreparationSong(
                 id = session.song.id,
                 title = session.song.title,

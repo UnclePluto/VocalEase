@@ -94,10 +94,8 @@ class ReviewViewModelTest {
         assertEquals(0, gateway.confirmCount)
 
         viewModel.rerecord()
-        assertEquals(1, gateway.rerecordCount)
-        assertEquals("draft-1", viewModel.state.value.navigateRecordingDraftId)
-        assertEquals("session-1", gateway.identityAfterRerecord?.sessionId)
-        assertEquals("session-create:key:draft-1", gateway.identityAfterRerecord?.creationKey)
+        assertEquals(0, gateway.rerecordCount)
+        assertEquals("song-1", viewModel.state.value.navigatePreparationSongId)
     }
 
     @Test
@@ -132,7 +130,7 @@ class ReviewViewModelTest {
     }
 
     @Test
-    fun `重录先等待播放器释放再原子清理旧双媒体`() = runBlocking {
+    fun `重录等待播放器释放并保留旧草稿和音视频`() = runBlocking {
         val releaseGate = CountDownLatch(1)
         val player = FakeReviewPlayer(releaseGate)
         val gateway = FakeReviewDraftGateway(reviewReadyDraft())
@@ -145,9 +143,10 @@ class ReviewViewModelTest {
         releaseGate.countDown()
         job.join()
 
-        assertEquals(1, gateway.rerecordCount)
-        assertFalse(gateway.oldVideoCanOpen)
-        assertFalse(gateway.oldAudioCanOpen)
+        assertEquals(0, gateway.rerecordCount)
+        assertTrue(gateway.oldVideoCanOpen)
+        assertTrue(gateway.oldAudioCanOpen)
+        assertEquals("song-1", viewModel.state.value.navigatePreparationSongId)
     }
 }
 

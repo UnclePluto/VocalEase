@@ -2,6 +2,7 @@ package com.vocaease.patient.feature.history
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.semantics.Role
+import com.vocaease.patient.core.network.dto.MusicPhraseDto
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -50,8 +57,12 @@ fun ResultScreen(
     onRetryLoad: () -> Unit,
     onRetryAnalysis: () -> Unit,
     modifier: Modifier = Modifier,
+    onSeekTo: ((Long) -> Unit)? = null,
 ) {
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize().background(AppBackground).testTag("result-root"),
         contentPadding = PaddingValues(start = 20.dp, top = 8.dp, end = 20.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -82,7 +93,17 @@ fun ResultScreen(
         }
         state.content?.let { result ->
             when (result.contentState) {
-                ResultContentState.COMPLETED -> completedContent(result, videoContent)
+                ResultContentState.UNSUBMITTED -> item { StatusCard("本次演唱尚未提交，请返回本机草稿或待上传记录") }
+                ResultContentState.COMPLETED -> completedContent(
+                    result, videoContent,
+                    onSeekTo?.let { seek ->
+                        { position ->
+                            seek(position)
+                            scope.launch { listState.scrollToItem(2) }
+                            Unit
+                        }
+                    },
+                )
                 ResultContentState.FAILED -> failedContent(result, state.retrying, onRetryAnalysis)
                 ResultContentState.CANCELLED -> item { StatusCard("本次分析已取消") }
                 ResultContentState.PROCESSING, ResultContentState.RESULT_SYNCING -> item {
@@ -107,13 +128,19 @@ fun ResultScreen(
 private fun androidx.compose.foundation.lazy.LazyListScope.completedContent(
     result: ResultUiModel,
     videoContent: @Composable () -> Unit,
+    onSeekTo: ((Long) -> Unit)?,
 ) {
     item {
         Column(Modifier.widthIn(max = 350.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("${result.songTitle}  ·  演唱得分", color = BrandGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            result.overallScore?.let { Text(it, color = BrandGreen, fontSize = 58.sp, fontWeight = FontWeight.Bold, lineHeight = 68.sp) }
-            result.mockLabel?.let {
-                Text(it, color = TextSecondary, fontSize = 11.sp, modifier = Modifier.background(Color(0xFFEAF4EE), RoundedCornerShape(10.dp)).padding(horizontal = 9.dp, vertical = 3.dp))
+            Text(result.songTitle, color = TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text(result.artist, color = TextSecondary, fontSize = 14.sp)
+            if (result.mockLabel == null) {
+                result.overallScore?.let {
+                    Text("演唱得分  $it", color = BrandGreen, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                }
+            } else if (result.phrases.isEmpty()) {
+                Text(result.mockLabel, color = TextSecondary, fontSize = 13.sp,
+                    modifier = Modifier.background(Color(0xFFEAF4EE), RoundedCornerShape(10.dp)).padding(horizontal = 9.dp, vertical = 3.dp))
             }
         }
     }
@@ -123,22 +150,20 @@ private fun androidx.compose.foundation.lazy.LazyListScope.completedContent(
             contentAlignment = Alignment.Center,
         ) { videoContent() }
     }
-    item {
-        Card(
-            modifier = Modifier.widthIn(max = 350.dp).fillMaxWidth().height(176.dp), shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = AppWhite), border = BorderStroke(1.dp, Color(0xFFDEE8E2)),
-        ) {
-            Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("本次表现", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                listOf("音准", "节奏", "稳定度").forEachIndexed { index, label ->
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(label, color = TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                        Text(result.componentScores.getOrElse(index) { "暂无单项评分" }, color = TextPrimary, fontSize = 12.sp)
-                    }
-                }
+    if (result.phrases.isNotEmpty()) {
+        item {
+            Column(Modifier.widthIn(max = 350.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("逐句音准", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("根据本次录音与参考旋律对比，仅供练唱参考。", color = TextSecondary, fontSize = 13.sp)
+                Text("命中率为有效发声中偏差在 ±50 音分内的比例。偏差取中位数，100 音分为一个半音。",
+                    color = TextSecondary, fontSize = 12.sp)
             }
         }
+        itemsIndexed(result.phrases) { index, phrase ->
+            PhraseFeedback(index, phrase, onSeekTo)
+        }
     }
+    if (result.mockLabel != null || (result.phrases.isNotEmpty() && result.pitchPoints.isEmpty())) return
     item {
         Card(
             modifier = Modifier.widthIn(max = 350.dp).fillMaxWidth().height(174.dp), shape = RoundedCornerShape(20.dp),
@@ -158,6 +183,36 @@ private fun androidx.compose.foundation.lazy.LazyListScope.completedContent(
         }
     }
 }
+
+@Composable
+private fun PhraseFeedback(index: Int, phrase: MusicPhraseDto, onSeekTo: ((Long) -> Unit)?) {
+    val deviation = when {
+        phrase.medianCents > 0 -> "偏高 ${phrase.medianCents} 音分"
+        phrase.medianCents < 0 -> "偏低 ${-phrase.medianCents.toLong()} 音分"
+        else -> "偏差 0 音分"
+    }
+    val interval = "${phraseTime(phrase.startMs)} – ${phraseTime(phrase.endMs)}"
+    val seek = if (onSeekTo == null) Modifier else Modifier.clickable(
+        role = Role.Button,
+        onClickLabel = "从 ${phraseTime(phrase.startMs)} 开始回听",
+    ) { onSeekTo(phrase.startMs) }
+    Card(
+        modifier = Modifier.widthIn(max = 350.dp).fillMaxWidth().testTag("phrase-$index").then(seek),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = AppWhite),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(interval, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                if (onSeekTo != null) Text("回听", color = Color(0xFF00684B), fontSize = 14.sp)
+            }
+            Text("命中率 ${phrase.within50CentsPercent}%  ·  $deviation", color = TextPrimary, fontSize = 14.sp)
+            Text("有效发声 %.1f 秒".format(phrase.voicedMs / 1000.0), color = TextSecondary, fontSize = 12.sp)
+        }
+    }
+}
+
+private fun phraseTime(millis: Long): String = "%d:%02d.%d".format(millis / 60_000L, millis / 1_000L % 60, millis / 100L % 10)
 
 private fun androidx.compose.foundation.lazy.LazyListScope.failedContent(
     result: ResultUiModel,

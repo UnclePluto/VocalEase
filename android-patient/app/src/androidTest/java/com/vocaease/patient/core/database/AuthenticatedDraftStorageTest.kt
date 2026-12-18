@@ -448,7 +448,7 @@ class AuthenticatedDraftStorageTest {
     }
 
     @Test
-    fun 重录使旧双密文先失效再删除且保留会话和creationKey() = runBlocking {
+    fun 准备重唱保留旧稿媒体与会话直至用户决定删除() = runBlocking {
         sessions.authenticate(PATIENT_A_UUID)
         val storage = provider.current()
         insertDraft(storage, "rerecord")
@@ -460,7 +460,10 @@ class AuthenticatedDraftStorageTest {
 
         assertEquals(before.sessionId, reset.sessionId)
         assertEquals(before.creationKey, reset.creationKey)
-        assertEquals(DraftState.RECORDING, storage.findDraft("rerecord")?.state)
+        assertEquals(DraftState.REVIEW_READY, storage.findDraft("rerecord")?.state)
+        assertEquals(old, database.mediaDao().observeForDraft(PATIENT_A_UUID, "rerecord").first())
+        assertEquals(2, storage.loadReviewDraft("rerecord").media.size)
+        storage.deleteReviewDraft("rerecord")
         assertTrue(database.mediaDao().observeForDraft(PATIENT_A_UUID, "rerecord").first().isEmpty())
         old.forEach { media ->
             assertThrows(com.vocaease.patient.core.security.EncryptedMediaException::class.java) {
@@ -471,7 +474,7 @@ class AuthenticatedDraftStorageTest {
     }
 
     @Test
-    fun 重录A只撤销A的双媒体reader而B继续可读() = runBlocking {
+    fun 删除A只撤销A的双媒体reader而B继续可读() = runBlocking {
         sessions.authenticate(PATIENT_A_UUID)
         val storage = provider.current()
         insertDraft(storage, "reader-a")
@@ -495,7 +498,7 @@ class AuthenticatedDraftStorageTest {
             }
         }
 
-        storage.prepareRerecord("reader-a")
+        storage.deleteReviewDraft("reader-a")
 
         readersA.forEach { source ->
             assertThrows(Exception::class.java) { source.read(ByteArray(1), 0, 1) }
@@ -514,7 +517,7 @@ class AuthenticatedDraftStorageTest {
         sessions.authenticate(PATIENT_A_UUID)
         val storage = provider.current()
 
-        suspend fun exercise(draftId: String, songId: String, interrupted: Boolean) {
+        suspend fun exercise(draftId: String, songId: String, interrupted: Boolean, acknowledge: Boolean = true) {
             val creationKey = "session-create:${storage.accountScopeHash}:$draftId"
             val sessionId = "session-$draftId"
             storage.insertPreparationDraft(
@@ -537,7 +540,7 @@ class AuthenticatedDraftStorageTest {
                 draftId, PATIENT_A_UUID, sessionId, songId, "练习歌曲", "本地歌手", 120,
             )
             storage.markPreparationHandoffPending(draftId, sessionId) {}
-            assertTrue(storage.acknowledgePreparationHandoff(draftId))
+            if (acknowledge) assertTrue(storage.acknowledgePreparationHandoff(draftId))
             val video = plainFile("$draftId-video", 257)
             val audio = plainFile("$draftId-audio", 129)
             if (interrupted) {
@@ -555,26 +558,40 @@ class AuthenticatedDraftStorageTest {
                 }
             }
 
-            val reset = storage.prepareRerecord(draftId)
-
-            assertEquals(DraftState.RECORDING, reset.state)
-            assertEquals(before.draftId, reset.draftId)
-            assertEquals(before.songId, reset.songId)
-            assertEquals(before.sessionId, reset.sessionId)
-            assertEquals(before.creationKey, reset.creationKey)
+            val history = storage.loadPendingHistoryRecords().single { it.draftId == draftId }
+            assertEquals(2, history.durationSeconds)
+            assertEquals(before.expiresAt, history.expiresAtEpochMillis)
+            assertEquals(if (interrupted) "INTERRUPTED" else "LOCAL_DRAFT", history.status.name)
+            assertEquals(null, storage.findActivePreparationDraft(songId))
+            assertEquals(before, storage.prepareRerecord(draftId))
             val preparation = requireNotNull(storage.findPreparationDraft(draftId))
-            assertEquals(PreparationDraftStatus.BOUND, preparation.status)
-            assertEquals(songId, preparation.activeSongId)
-            assertTrue(database.mediaDao().findAll(PATIENT_A_UUID, draftId).isEmpty())
+            assertEquals(PreparationDraftStatus.HANDED_OFF, preparation.status)
+            assertEquals(null, preparation.activeSongId)
+            val next = storage.findOrCreatePreparationDraft(
+                preparation.copy(
+                    draftId = "$draftId-next", creationKey = "$creationKey-next", serverSessionId = null,
+                    status = PreparationDraftStatus.PENDING, activeSongId = songId,
+                ),
+            )
+            assertEquals("$draftId-next", next.draftId)
+            assertEquals(before, storage.findDraft(draftId))
+            assertEquals(2, storage.loadReviewDraft(draftId).media.size)
             oldReaders.forEach { (media, source) ->
-                assertThrows(Exception::class.java) { source.read(ByteArray(1), 0, 1) }
+                assertEquals(1, source.read(ByteArray(1), 0, 1))
                 source.close()
-                assertFalse(fileStore.encryptedMediaExists(PATIENT_A_UUID, media.encryptedRelativePath))
+                assertTrue(fileStore.encryptedMediaExists(PATIENT_A_UUID, media.encryptedRelativePath))
+            }
+            if (!interrupted) {
+                assertTrue(storage.enqueueReviewDraft(draftId))
+                val pending = storage.loadPendingHistoryRecords().single { it.draftId == draftId }
+                assertEquals(2, pending.durationSeconds)
+                assertEquals(null, pending.expiresAtEpochMillis)
             }
         }
 
         exercise("chain-review", "song-review", interrupted = false)
         exercise("chain-interrupted", "song-interrupted", interrupted = true)
+        exercise("early", "early-song", interrupted = true, acknowledge = false)
 
         assertThrows(android.database.sqlite.SQLiteConstraintException::class.java) {
             database.openHelper.writableDatabase.execSQL(
@@ -587,7 +604,7 @@ class AuthenticatedDraftStorageTest {
     }
 
     @Test
-    fun 重录第二个密文删除失败时全部reader先撤销且可幂等重试() = runBlocking {
+    fun 删除草稿的第二个密文失败时全部reader先撤销且可幂等重试() = runBlocking {
         sessions.authenticate(PATIENT_A_UUID)
         var deletes = 0
         val injectedStore = ChunkedAesGcmFileStore(
@@ -607,7 +624,7 @@ class AuthenticatedDraftStorageTest {
         val oldSource = storage.encryptedMediaDataSource(old.first().encryptedRelativePath)
         oldSource.open(androidx.media3.datasource.DataSpec(android.net.Uri.parse("vocaease://review/old")))
 
-        assertThrows(Exception::class.java) { runBlocking { storage.prepareRerecord("delete-failure") } }
+        assertThrows(Exception::class.java) { runBlocking { storage.deleteReviewDraft("delete-failure") } }
 
         assertTrue(database.mediaDao().findAll(PATIENT_A_UUID, "delete-failure").all {
             it.validationState == MediaValidationState.INVALID
@@ -616,14 +633,14 @@ class AuthenticatedDraftStorageTest {
         oldSource.close()
         assertEquals(DraftState.REVIEW_READY, storage.findDraft("delete-failure")?.state)
 
-        val reset = storage.prepareRerecord("delete-failure")
-        assertEquals(DraftState.RECORDING, reset.state)
+        storage.deleteReviewDraft("delete-failure")
+        assertEquals(null, storage.findDraft("delete-failure"))
         assertTrue(database.mediaDao().findAll(PATIENT_A_UUID, "delete-failure").isEmpty())
         Unit
     }
 
     @Test
-    fun 重录Room提交失败时密文虽已删除但行保持INVALID并可安全重试() = runBlocking {
+    fun 删除草稿Room提交失败时行保持INVALID并可安全重试() = runBlocking {
         sessions.authenticate(PATIENT_A_UUID)
         val storage = provider.current()
         insertDraft(storage, "db-failure")
@@ -631,21 +648,22 @@ class AuthenticatedDraftStorageTest {
             "db-failure", plainFile("db-video", 257), plainFile("db-audio", 129), 2_000,
         )
         database.openHelper.writableDatabase.execSQL(
-            "CREATE TRIGGER fail_rerecord BEFORE UPDATE OF state ON drafts " +
-                "WHEN NEW.draft_id = 'db-failure' AND NEW.state = 'RECORDING' " +
+            "CREATE TRIGGER fail_delete BEFORE DELETE ON drafts " +
+                "WHEN OLD.draft_id = 'db-failure' " +
                 "BEGIN SELECT RAISE(ABORT, 'injected'); END",
         )
 
         assertThrows(android.database.sqlite.SQLiteException::class.java) {
-            runBlocking { storage.prepareRerecord("db-failure") }
+            runBlocking { storage.deleteReviewDraft("db-failure") }
         }
         assertEquals(DraftState.REVIEW_READY, storage.findDraft("db-failure")?.state)
         assertTrue(database.mediaDao().findAll(PATIENT_A_UUID, "db-failure").all {
             it.validationState == MediaValidationState.INVALID
         })
-        database.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_rerecord")
+        database.openHelper.writableDatabase.execSQL("DROP TRIGGER fail_delete")
 
-        assertEquals(DraftState.RECORDING, storage.prepareRerecord("db-failure").state)
+        storage.deleteReviewDraft("db-failure")
+        assertEquals(null, storage.findDraft("db-failure"))
         Unit
     }
 

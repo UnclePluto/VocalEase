@@ -178,6 +178,30 @@ class SingingAnalysisResultDto(
 }
 
 @Serializable
+data class MusicPhraseDto(
+    @SerialName("start_ms") val startMs: Long,
+    @SerialName("end_ms") val endMs: Long,
+    @SerialName("voiced_ms") val voicedMs: Long,
+    @SerialName("within_50_cents_percent") val within50CentsPercent: Int,
+    @SerialName("median_cents") val medianCents: Int,
+)
+
+@Serializable
+data class MusicFeedbackDto(
+    val version: Int,
+    val source: String,
+    @SerialName("duration_ms") val durationMs: Long,
+    val phrases: List<MusicPhraseDto>,
+) {
+    internal fun isRecordedFeedback(): Boolean =
+        version == 1 && source == "recorded_audio" && durationMs > 0 && phrases.isNotEmpty() &&
+            phrases.all {
+                it.startMs >= 0 && it.endMs > it.startMs && it.endMs <= durationMs &&
+                    it.voicedMs in 1..(it.endMs - it.startMs) && it.within50CentsPercent in 0..100
+            }
+}
+
+@Serializable
 data class SingingSessionDto(
     val playback: PlaybackBindingDto? = null,
     val id: String,
@@ -198,6 +222,7 @@ data class SingingSessionDto(
     val media: List<SessionMediaDto>,
     @SerialName("analysis_task_ids") val analysisTaskIds: List<String>,
     @SerialName("analysis_results") val analysisResults: List<SingingAnalysisResultDto>,
+    @SerialName("music_feedback") val musicFeedback: MusicFeedbackDto? = null,
 )
 
 @Serializable
@@ -261,6 +286,7 @@ data class PrivateUrlDto(
     @SerialName("expires_at") val expiresAt: String,
     @SerialName("alignment_verified") val alignmentVerified:Boolean=false,
     @SerialName("accompaniment_offset_ms") val accompanimentOffsetMs:Long?=null,
+    val accompaniment: PrivateUrlDto? = null,
 )
 
 data class PatientSnapshot(
@@ -360,6 +386,7 @@ data class SingingSession(
     val analysisTaskIds: List<UUID>,
     val analysisResults: List<SingingAnalysisResult>,
     val playback: PlaybackBindingDto? = null,
+    val musicFeedback: MusicFeedbackDto? = null,
 )
 
 data class SingingSessionSummary(
@@ -410,6 +437,7 @@ data class PrivateUrl(
 
 fun SingingSessionDto.toDomain(): SingingSession = SingingSession(
     playback = playback,
+    musicFeedback = musicFeedback?.takeIf(MusicFeedbackDto::isRecordedFeedback),
     id = id.asUuid("session.id"),
     patient = patient.toDomain(),
     song = song.toDomain(),

@@ -52,7 +52,7 @@ class HistoryAndResultTest {
             }
         }
 
-        listOf("演唱历史", "小幸运", "91", "分析中", "等待网络", "分析失败")
+        listOf("演唱历史", "小幸运", "91 分", "分析中", "等待网络", "分析失败")
             .forEach { composeRule.onNodeWithText(it).performScrollTo().assertIsDisplayed() }
         composeRule.onNodeWithTag("history-s1")
             .assertWidthIsEqualTo(350.dp).assertHeightIsAtLeast(74.dp).performClick()
@@ -63,7 +63,7 @@ class HistoryAndResultTest {
     }
 
     @Test
-    fun 完成结果严格展示真实分数演示标识空分项和真实曲线() {
+    fun 演示结果不显示模拟分数或曲线() {
         composeRule.setContent {
             VocaEaseTheme {
                 ResultScreen(
@@ -73,15 +73,58 @@ class HistoryAndResultTest {
             }
         }
 
-        listOf("演唱回顾", "小幸运  ·  演唱得分", "91", "演示结果", "本次表现", "音准", "节奏", "稳定度")
-            .forEach { composeRule.onNodeWithText(it).assertIsDisplayed() }
-        assertEquals(3, composeRule.onAllNodesWithText("暂无单项评分").fetchSemanticsNodes().size)
+        listOf("演唱回顾", "小幸运", "演示结果").forEach { composeRule.onNodeWithText(it).assertIsDisplayed() }
+        composeRule.onNodeWithText("91", substring = true).assertDoesNotExist()
         composeRule.onNodeWithTag("result-video").assertWidthIsEqualTo(350.dp).assertHeightIsEqualTo(192.dp)
-        composeRule.onNodeWithContentDescription("真实音准曲线").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("真实音准曲线").assertDoesNotExist()
         composeRule.onNodeWithContentDescription("返回").assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
         listOf("模拟分析", "非临床结论", "超过了", "分享").forEach {
             composeRule.onNodeWithText(it, substring = true).assertDoesNotExist()
         }
+    }
+
+    @Test
+    fun 真实逐句反馈可定位到录制时间并隔离演示分析() {
+        var position = -1L
+        val phrase = com.vocaease.patient.core.network.dto.MusicPhraseDto(1200, 2700, 900, 75, -16)
+        composeRule.setContent {
+            VocaEaseTheme {
+                ResultScreen(
+                    state = ResultScreenState(content = result(mockLabel = "演示结果").copy(phrases = listOf(phrase))),
+                    videoContent = {}, onBack = {}, onRetryLoad = {}, onRetryAnalysis = {},
+                    onSeekTo = { position = it },
+                )
+            }
+        }
+        composeRule.onNodeWithText("91", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("命中率 75%  ·  偏低 16 音分").performScrollTo().performClick()
+        composeRule.runOnIdle { assertEquals(1200L, position) }
+        composeRule.onNodeWithTag("result-video").assertIsDisplayed()
+    }
+
+    @Test
+    fun 本机草稿和待上传分别前往回看与上传入口() {
+        var reviewed = ""
+        var pending = false
+        composeRule.setContent {
+            VocaEaseTheme {
+                HistoryScreen(
+                    state = HistoryState(items = listOf(
+                        item("s1", "曲目甲", HistoryStatus.LOCAL_DRAFT, null).copy(draftId = "d1"),
+                        item("s2", "曲目乙", HistoryStatus.INTERRUPTED, null).copy(draftId = "d2"),
+                        item("s3", "曲目丙", HistoryStatus.QUEUED, null).copy(draftId = "d3"),
+                    )),
+                    onBack = {}, onRetry = {}, onLoadMore = {}, onItemClick = { error("不能打开未提交的会话") },
+                    onReview = { reviewed = it }, onPending = { pending = true },
+                )
+            }
+        }
+        composeRule.onNodeWithTag("history-s1").performClick()
+        composeRule.runOnIdle { assertEquals("d1", reviewed) }
+        composeRule.onNodeWithTag("history-s2").performClick()
+        composeRule.runOnIdle { assertEquals("d2", reviewed) }
+        composeRule.onNodeWithTag("history-s3").performClick()
+        composeRule.runOnIdle { assertEquals(true, pending) }
     }
 
     @Test

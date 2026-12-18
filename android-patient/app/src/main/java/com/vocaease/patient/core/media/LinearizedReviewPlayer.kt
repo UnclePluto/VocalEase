@@ -1,5 +1,6 @@
 package com.vocaease.patient.core.media
 
+import com.vocaease.patient.feature.training.ReviewDraft
 import com.vocaease.patient.feature.training.ReviewMediaKind
 import com.vocaease.patient.feature.training.ReviewMediaSource
 import com.vocaease.patient.feature.training.ReviewPlayer
@@ -24,6 +25,7 @@ sealed interface ReviewEngineEvent {
     ) : ReviewEngineEvent
 
     data class Position(override val sourceId: String, val positionMillis: Long) : ReviewEngineEvent
+    data class Backing(override val sourceId: String, val state: ReviewBackingState) : ReviewEngineEvent
     data class Ended(override val sourceId: String) : ReviewEngineEvent
     data class Failed(override val sourceId: String) : ReviewEngineEvent
 }
@@ -35,6 +37,8 @@ interface ReviewPlayerEngine {
     fun pause()
     fun seekTo(positionMillis: Long)
     fun release()
+    fun prepareBacking(draft: ReviewDraft) {}
+    fun setMix(mix: ReviewMix) {}
 }
 
 class LinearizedReviewPlayer(
@@ -52,6 +56,7 @@ class LinearizedReviewPlayer(
         engine.setListener { event ->
             if (!released.get() && event.sourceId == currentSourceId) {
                 val mapped = when (event) {
+                    is ReviewEngineEvent.Backing -> ReviewPlayerEvent.Backing(event.state)
                     is ReviewEngineEvent.Playing -> ReviewPlayerEvent.Playing(event.isPlaying, event.positionMillis)
                     is ReviewEngineEvent.Position -> ReviewPlayerEvent.Position(event.positionMillis)
                     is ReviewEngineEvent.Ended -> ReviewPlayerEvent.Ended
@@ -74,13 +79,15 @@ class LinearizedReviewPlayer(
         engine.load(boundSource, positionMillis.coerceAtLeast(0), playWhenReady)
     }
 
+    override suspend fun prepareBacking(draft: ReviewDraft) = onMain { engine.prepareBacking(draft) }
+    override suspend fun setMix(mix: ReviewMix) = onMain { engine.setMix(mix) }
     override suspend fun play() = onMain { engine.play() }
     override suspend fun pause() = onMain { engine.pause() }
     override suspend fun seekTo(positionMillis: Long) = onMain { engine.seekTo(positionMillis.coerceAtLeast(0)) }
 
     override suspend fun releaseAndAwait() {
         if (!released.compareAndSet(false, true)) return
-        withContext(mainDispatcher) {
+        withContext(mainDispatcher + kotlinx.coroutines.NonCancellable) {
             mutex.withLock {
                 currentSourceId = null
                 engine.release()

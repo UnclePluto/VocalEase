@@ -1,0 +1,260 @@
+package com.vocaease.patient.core.media
+
+import com.vocaease.patient.core.network.dto.PlaybackBindingDto
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+
+class DualTrackPreviewSessionTest {
+    @Test fun bindingAlwaysStartsWithBackingAndMutedFailureDoesNotMaskCompletion() = runBlocking<Unit> {
+        val original = FakeTrack()
+        val backing = FakeTrack()
+        val player = DualTrackPreviewSession(original.track, backing.track, Dispatchers.Unconfined)
+        try {
+            player.prepare("song")
+            assertEquals(SongPlaybackMode.ORIGINAL, player.activeMode.value)
+            assertTrue(player.rewindToStart())
+            assertTrue(player.bindSession("session"))
+            assertTrue(player.play())
+            assertEquals(SongPlaybackMode.ACCOMPANIMENT, player.activeMode.value)
+            assertEquals(0f, original.engine.gain)
+            assertEquals(1f, backing.engine.gain)
+            original.session.state.value = PreviewState.Error("静音轨失败")
+            assertEquals(PreviewState.Playing, player.state.value)
+            assertFalse(player.switchMode(SongPlaybackMode.ORIGINAL))
+            backing.session.state.value = PreviewState.Ended
+            assertEquals(PreviewState.Ended, player.state.value)
+        } finally { player.release() }
+    }
+
+    @Test fun failureAtPrepareCanRetryAndBufferingTargetDoesNotBlockPause() = runBlocking<Unit> {
+        val first = FakeTrack()
+        val second = FakeTrack()
+        val player = DualTrackPreviewSession(first.track, second.track, Dispatchers.Unconfined)
+        try {
+            second.session.failPrepare = true
+            player.prepare("song")
+            assertTrue(player.state.value is PreviewState.Error)
+            assertFalse(player.play())
+            second.session.failPrepare = false
+            player.prepare("song")
+            assertTrue(player.play())
+            second.session.state.value = PreviewState.Buffering
+            kotlinx.coroutines.withTimeout(500) {
+                assertFalse(player.switchMode(SongPlaybackMode.ACCOMPANIMENT))
+                assertTrue(player.pause())
+            }
+            assertEquals(1f, first.engine.gain)
+        } finally { player.release() }
+    }
+
+    @Test fun briefAlignmentAndTuningBufferCanRecoverWithoutReloadingOrChangingTheActiveClock() = runBlocking<Unit> {
+        val first = FakeTrack()
+        val second = FakeTrack()
+        val player = DualTrackPreviewSession(first.track, second.track, Dispatchers.Unconfined)
+        try {
+            player.prepare("song")
+            assertTrue(player.play())
+            assertTrue(player.setTuning(PlaybackTuning(1, .9f)))
+            first.engine.position = 1_200
+            second.engine.position = 1_000
+            second.engine.onSeek = { second.session.state.value = PreviewState.Buffering }
+            val switching = async(Dispatchers.Unconfined) { player.switchMode(SongPlaybackMode.ACCOMPANIMENT) }
+            assertEquals(PreviewState.Buffering, second.session.state.value)
+            assertFalse(switching.isCompleted)
+            assertEquals(1f, first.engine.gain)
+            assertEquals(0f, second.engine.gain)
+            kotlinx.coroutines.delay(30)
+            second.session.state.value = PreviewState.Playing
+            assertTrue(switching.await())
+            assertEquals(SongPlaybackMode.ACCOMPANIMENT, player.activeMode.value)
+            assertEquals(1, second.session.prepareCount)
+            assertEquals(1_200L, player.currentPositionMillis)
+            assertEquals(PlaybackTuning(1, .9f), second.session.tuning.value)
+        } finally { player.release() }
+    }
+
+    @Test fun pausePreemptsWaitingAndCrossfadeAndLateReadyCannotCommitASwitch() = runBlocking<Unit> {
+        for (buffering in listOf(true, false)) {
+            val first = FakeTrack()
+            val second = FakeTrack()
+            val player = DualTrackPreviewSession(first.track, second.track, Dispatchers.Unconfined)
+            try {
+                player.prepare("song")
+                assertTrue(player.play())
+                if (buffering) second.session.state.value = PreviewState.Buffering
+                val switching = async(Dispatchers.Unconfined) { player.switchMode(SongPlaybackMode.ACCOMPANIMENT) }
+                assertFalse(switching.isCompleted)
+                if (!buffering) assertTrue(second.engine.gain in .01f..0.99f)
+                val pausing = async(Dispatchers.Unconfined) { player.pause() }
+                // 假播放器的暂停是同步的。如果切换还持有控制锁，这里就无法立即完成。
+                assertTrue(pausing.isCompleted)
+                assertTrue(pausing.await())
+                assertFalse(switching.await())
+                assertEquals(SongPlaybackMode.ORIGINAL, player.activeMode.value)
+                assertEquals(1f, first.engine.gain)
+                assertEquals(0f, second.engine.gain)
+            } finally { player.release() }
+        }
+    }
+
+    @Test fun aTransientBufferDuringCrossfadeRestartsFromTheOriginalGain() = runBlocking<Unit> {
+        val first = FakeTrack()
+        val second = FakeTrack()
+        val player = DualTrackPreviewSession(first.track, second.track, Dispatchers.Unconfined)
+        try {
+            player.prepare("song")
+            assertTrue(player.play())
+            val restored = CompletableDeferred<Unit>()
+            var buffered = false
+            second.engine.onVolume = { gain ->
+                if (!buffered && gain > 0f) {
+                    buffered = true
+                    second.session.state.value = PreviewState.Buffering
+                } else if (buffered && gain == 0f) restored.complete(Unit)
+            }
+            val switching = async(Dispatchers.Unconfined) { player.switchMode(SongPlaybackMode.ACCOMPANIMENT) }
+            kotlinx.coroutines.withTimeout(500) { restored.await() }
+            assertEquals(1f, first.engine.gain)
+            second.session.state.value = PreviewState.Playing
+            assertTrue(switching.await())
+            assertEquals(1f, second.engine.gain)
+        } finally { player.release() }
+    }
+
+    @Test fun switchingBetweenNearbyPlaybackClocksDoesNotMoveTimeBackwards() = runBlocking<Unit> {
+        val first = FakeTrack()
+        val second = FakeTrack()
+        val player = DualTrackPreviewSession(first.track, second.track, Dispatchers.Unconfined)
+        try {
+            player.prepare("song")
+            first.engine.position = 1_200
+            second.engine.position = 1_170
+            assertEquals(1_200L, player.currentPositionMillis)
+            assertTrue(player.play())
+            assertTrue(player.switchMode(SongPlaybackMode.ACCOMPANIMENT))
+            assertEquals(1_200L, player.currentPositionMillis)
+            assertTrue(player.rewindToStart())
+            assertEquals(0L, player.currentPositionMillis)
+        } finally { player.release() }
+    }
+
+    @Test fun bothTracksKeepPlayingAndSwitchingOnlyChangesTheirVolumes() = runBlocking<Unit> {
+        val first = FakeTrack()
+        val second = FakeTrack()
+        val player = DualTrackPreviewSession(first.track, second.track, Dispatchers.Unconfined)
+        try {
+            player.prepare("song")
+            assertTrue(player.play())
+            assertTrue(player.switchMode(SongPlaybackMode.ACCOMPANIMENT))
+            assertEquals(PreviewState.Playing, first.session.state.value)
+            assertEquals(PreviewState.Playing, second.session.state.value)
+            assertEquals(1, first.session.prepareCount)
+            assertEquals(1, second.session.prepareCount)
+            assertEquals(0f, first.engine.gain, .001f)
+            assertEquals(1f, second.engine.gain, .001f)
+            assertTrue(player.pause())
+            assertEquals(PreviewState.Buffered, first.session.state.value)
+            assertEquals(PreviewState.Buffered, second.session.state.value)
+        } finally { player.release() }
+    }
+
+    @Test fun silentTrackIsAlignedWithoutLosingItsPhysicalTimelineOffset() = runBlocking<Unit> {
+        val first = FakeTrack()
+        val second = FakeTrack(offsetMillis = 250)
+        val player = DualTrackPreviewSession(first.track, second.track, Dispatchers.Unconfined)
+        try {
+            player.prepare("song")
+            first.engine.position = 1_200
+            second.engine.position = 1_230
+            assertTrue(player.play())
+            assertTrue(player.switchMode(SongPlaybackMode.ACCOMPANIMENT))
+            assertEquals(1_450L, second.engine.position)
+            assertEquals(1_200L, player.currentPositionMillis)
+            assertEquals(1_200L, first.engine.position)
+        } finally { player.release() }
+    }
+
+    @Test fun sessionHandoffKeepsTuningAndRejectsDifferentMediaSnapshots() = runBlocking<Unit> {
+        val first = FakeTrack()
+        val second = FakeTrack()
+        val player = DualTrackPreviewSession(first.track, second.track, Dispatchers.Unconfined)
+        try {
+            player.prepare("song")
+            val tuning = PlaybackTuning(2, .8f)
+            assertTrue(player.setTuning(tuning))
+            assertTrue(player.bindSession("session"))
+            assertEquals(first.session.binding, player.playbackBinding)
+            assertEquals(tuning, first.session.tuning.value)
+            assertEquals(tuning, second.session.tuning.value)
+            second.session.binding = second.session.binding.copy(referenceVersion = "different")
+            assertFalse(player.bindSession("session"))
+        } finally { player.release() }
+    }
+
+    @Test fun releaseDuringCrossfadeDoesNotPublishASuccessfulSwitch() = runBlocking<Unit> {
+        val first = FakeTrack()
+        val second = FakeTrack()
+        val volumeChanged = CompletableDeferred<Unit>()
+        second.engine.onVolume = { if (it > 0f && it < 1f) volumeChanged.complete(Unit) }
+        val player = DualTrackPreviewSession(first.track, second.track, Dispatchers.Unconfined)
+        player.prepare("song")
+        player.play()
+        val switching = async(Dispatchers.Unconfined) { player.switchMode(SongPlaybackMode.ACCOMPANIMENT) }
+        volumeChanged.await()
+        player.release()
+        assertFalse(switching.await())
+        assertEquals(PreviewState.Released, player.state.value)
+        assertEquals(1, first.session.releaseCount)
+        assertEquals(1, second.session.releaseCount)
+    }
+
+    private class FakeTrack(offsetMillis: Long = 0) {
+        val engine = FakeEngine()
+        val session = FakeSession(engine, offsetMillis)
+        val track = DualTrackPreviewSession.Track(session, engine)
+    }
+
+    private class FakeSession(private val engine: FakeEngine, private val offset: Long) : PreviewSession {
+        override val state = MutableStateFlow<PreviewState>(PreviewState.Idle)
+        override val tuning = MutableStateFlow(PlaybackTuning())
+        override val currentPositionMillis get() = (engine.position - offset).coerceAtLeast(0)
+        var binding = PlaybackBindingDto(sourceAssetId = "source", accompanimentAssetId = "backing")
+        override var playbackBinding: PlaybackBindingDto? = null
+        var failPrepare = false
+        var prepareCount = 0
+        var releaseCount = 0
+        override suspend fun prepare(songId: String) { prepareCount++; state.value = if (failPrepare) PreviewState.Error("失败") else PreviewState.Buffered }
+        override suspend fun play(): Boolean { state.value = PreviewState.Playing; return true }
+        override suspend fun pause(): Boolean { state.value = PreviewState.Buffered; return true }
+        override suspend fun rewindToStart(): Boolean { engine.position = offset; return true }
+        override suspend fun switchMode(mode: SongPlaybackMode): Boolean = error("切换不应重新加载单个播放器")
+        override suspend fun bindSession(sessionId: String): Boolean {
+            playbackBinding = binding
+            state.value = PreviewState.Buffered
+            return true
+        }
+        override suspend fun setTuning(value: PlaybackTuning): Boolean { tuning.value = value; return true }
+        override fun release() { releaseCount++; state.value = PreviewState.Released }
+        override suspend fun awaitReleased() = Unit
+    }
+
+    private class FakeEngine : PreviewEngine {
+        var position = 0L
+        var gain = 1f
+        var onVolume: (Float) -> Unit = {}
+        var onSeek: () -> Unit = {}
+        override val currentPositionMillis get() = position
+        override fun setVolume(volume: Float) { gain = volume; onVolume(volume) }
+        override fun setListener(listener: suspend (PreviewEngineEvent) -> Unit) = Unit
+        override fun load(url: String) = error("不应因切换重载")
+        override fun seekTo(positionMillis: Long) { position = positionMillis; onSeek() }
+        override fun play() = Unit
+        override fun pause() = Unit
+        override suspend fun releaseAndAwait() = Unit
+    }
+}

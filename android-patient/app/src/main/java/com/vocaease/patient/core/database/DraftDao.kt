@@ -6,8 +6,38 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
 
+internal data class DraftHistoryRow(
+    val sessionId: String,
+    val draftId: String,
+    val title: String,
+    val artist: String,
+    val durationMs: Long,
+    val createdAt: Long,
+    val expiresAt: Long,
+    val state: DraftState,
+    val stage: UploadPipelineStage?,
+)
+
 @Dao
 internal interface DraftDao {
+    // 一次读取本机草稿和待上传任务。草稿必须与同账号、同歌曲、同会话的准备记录匹配。
+    @Query(
+        """
+        SELECT d.session_id AS sessionId, d.draft_id AS draftId,
+               p.song_title AS title, p.song_artist AS artist,
+               d.duration_ms AS durationMs, d.created_at AS createdAt, d.expires_at AS expiresAt,
+               d.state AS state, u.pipeline_stage AS stage
+        FROM drafts d
+        JOIN preparation_drafts p ON p.account_scope = d.account_scope AND p.draft_id = d.draft_id
+             AND p.server_session_id = d.session_id AND p.creation_key = d.creation_key AND p.song_id = d.song_id
+        LEFT JOIN upload_jobs u ON u.account_scope = d.account_scope AND u.draft_id = d.draft_id
+        WHERE d.account_scope = :accountScope
+          AND (u.draft_id IS NOT NULL OR d.state IN ('REVIEW_READY', 'INTERRUPTED'))
+        ORDER BY d.created_at DESC, d.draft_id
+        """,
+    )
+    suspend fun history(accountScope: String): List<DraftHistoryRow>
+
     @Query("UPDATE drafts SET playback_metadata_path=:path, playback_metadata_version=1 WHERE account_scope=:scope AND draft_id=:id AND state='RECORDING'")
     suspend fun updatePlaybackMetadata(scope:String,id:String,path:String):Int
 

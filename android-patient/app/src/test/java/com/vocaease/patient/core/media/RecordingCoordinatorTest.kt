@@ -14,6 +14,34 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RecordingCoordinatorTest {
+    @Test fun tuningDuringCapturePersistsNewParametersAndPausedChangesDoNotAdvanceSong() = runBlocking {
+        var now = 0L
+        val capture = FakeCapture()
+        val playback = FakePlayback().apply {
+            playbackBinding = com.vocaease.patient.core.network.dto.PlaybackBindingDto(
+                sourceAssetId = "00000000-0000-0000-0000-000000000001",
+                accompanimentAssetId = "00000000-0000-0000-0000-000000000002")
+        }
+        val saved = mutableListOf<PlaybackMetadata>()
+        val coordinator = DefaultRecordingCoordinator(capture, playback, { now }, FakeTempFiles(), FakePublisher(),
+            persistMetadata = { _, metadata -> saved += metadata })
+        try {
+            coordinator.takeOver("tuned"); coordinator.onCountdownFinished(); capture.emit(CaptureEvent.Started)
+            now = 1_000_000_000; playback.position = 1000
+            assertTrue(coordinator.setTuning(PlaybackTuning(2, .8f)))
+            assertEquals(2, saved.last().schemaVersion)
+            assertEquals(2, saved.last().anchors.last().pitchSemitones)
+            assertEquals(.8f, saved.last().anchors.last().speed, .001f)
+            assertTrue(coordinator.pause())
+            now = 8_000_000_000
+            assertTrue(coordinator.setTuning(PlaybackTuning(-2, 1.2f)))
+            assertEquals(1000L, saved.last().anchors.last().recordingMs)
+            assertEquals(1000L, saved.last().anchors.last().songMs)
+            assertTrue(coordinator.resume())
+            assertEquals(-2, coordinator.anchors.last().pitchSemitones)
+            assertEquals(1, capture.startCount)
+        } finally { coordinator.close() }
+    }
     @Test
     fun `退出弹框暂停采集播放且取消后同次录制继续并扣除暂停时长`() = runBlocking {
         var now = 1_000_000_000L
@@ -434,9 +462,13 @@ private class FakeCapture(private val calls: MutableList<String> = mutableListOf
 }
 
 private class FakePlayback(private val calls: MutableList<String> = mutableListOf()) : RecordingPlayback {
+    override var playbackBinding: com.vocaease.patient.core.network.dto.PlaybackBindingDto? = null
+    override val tuning = kotlinx.coroutines.flow.MutableStateFlow(PlaybackTuning())
+    override suspend fun setTuning(value: PlaybackTuning): Boolean { tuning.value = value; return true }
     override suspend fun pause(): Boolean { playing = false; return true }
     override suspend fun resume(): Boolean { play(); return true }
-    override val currentPositionMillis: Long = 0
+    var position = 0L
+    override val currentPositionMillis: Long get() = position
     var playing = false
     var playCount = 0
     override fun play() { playing = true; playCount += 1; calls += "play" }

@@ -10,6 +10,8 @@ import java.math.RoundingMode
 import java.util.UUID
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -67,15 +69,25 @@ class CatalogViewModel(
         }
     }
 
+    private var startup: Job? = null
+
     fun start() {
-        if (!mutableState.value.isLoading && patientRepository.profile.value == null) {
-            viewModelScope.launch(dispatcher) { refresh() }
+        if (startup?.isActive == true) return
+        val catalog = songRepository.snapshot.value
+        val needsSongs = !catalog.isLoading && catalog.songs.isEmpty() && catalog.keyword.isBlank()
+        val needsProfile = patientRepository.profile.value == null && patientRepository.state.value !is PatientLoadState.Loading
+        if (!needsSongs && !needsProfile) return
+        startup = viewModelScope.launch(dispatcher) {
+            if (needsProfile) launch { patientRepository.refreshMe() }
+            if (needsSongs) songRepository.refresh()
         }
     }
 
     suspend fun refresh() {
-        patientRepository.refreshMe()
-        songRepository.refresh()
+        coroutineScope {
+            launch { patientRepository.refreshMe() }
+            songRepository.refresh()
+        }
         mutableState.value = reduce()
     }
 
@@ -125,7 +137,7 @@ class CatalogViewModel(
             keyword = catalog.keyword,
             songs = catalog.songs.map(Song::toUi),
             totalSongCount = catalog.totalCount,
-            canLoadMore = catalog.nextPage != null,
+            canLoadMore = catalog.nextPage != null && !catalog.isLoading,
             canStartTraining = profile != null,
             errorMessage = catalog.errorMessage,
             isLoading = patientState is PatientLoadState.Loading || catalog.isLoading,

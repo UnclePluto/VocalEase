@@ -54,6 +54,7 @@ fun SettingsScreen(
     onChooseDelete: () -> Unit,
     onDismissLogout: () -> Unit,
     modifier: Modifier = Modifier,
+    updateContent: @Composable () -> Unit = {},
 ) {
     BackHandler(enabled = state.loading) { }
 
@@ -99,6 +100,8 @@ fun SettingsScreen(
             else Text("修改密码")
         }
         Spacer(Modifier.height(36.dp))
+        updateContent()
+        Spacer(Modifier.height(20.dp))
         Text("账户", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(12.dp))
         OutlinedButton(

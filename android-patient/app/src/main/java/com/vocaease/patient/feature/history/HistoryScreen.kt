@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -54,6 +55,8 @@ fun HistoryScreen(
     onLoadMore: () -> Unit,
     onItemClick: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onReview: (String) -> Unit = {},
+    onPending: () -> Unit = {},
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize().background(AppBackground).testTag("history-root"),
@@ -70,13 +73,13 @@ fun HistoryScreen(
                 Spacer(Modifier.size(48.dp))
             }
         }
-        if (state.items.isEmpty() && !state.loading) item {
+        if (state.items.isEmpty() && !state.loading && !state.hasMore && state.errorMessage == null) item {
             Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
                 Text("暂无演唱记录", color = TextSecondary, fontSize = 14.sp)
             }
         }
         items(state.items, key = { it.sessionId }) { item ->
-            HistoryCard(item, onItemClick)
+            HistoryCard(item, onItemClick, onReview, onPending)
         }
         state.errorMessage?.let { message ->
             item {
@@ -98,20 +101,47 @@ fun HistoryScreen(
 }
 
 @Composable
-internal fun HistoryCard(item: HistoryItem, onItemClick: (String) -> Unit) {
+internal fun HistoryCard(
+    item: HistoryItem,
+    onItemClick: (String) -> Unit,
+    onReview: (String) -> Unit,
+    onPending: () -> Unit,
+) {
+    val localDraft = item.status == HistoryStatus.LOCAL_DRAFT || item.status == HistoryStatus.INTERRUPTED
+    val pending = item.draftId != null && item.status in setOf(
+        HistoryStatus.WAITING_NETWORK, HistoryStatus.QUEUED, HistoryStatus.UPLOADING,
+        HistoryStatus.WAITING_CALLBACK, HistoryStatus.CONFIRMING, HistoryStatus.SUBMITTING, HistoryStatus.UPLOAD_FAILED,
+    )
+    val actionLabel = when {
+        localDraft -> "打开本机草稿"
+        pending -> "查看待上传记录"
+        else -> "查看演唱回顾"
+    }
+    val score = item.score.takeUnless { item.isMock }
+    val badge = when {
+        item.isMock && item.status == HistoryStatus.COMPLETED -> "演示结果"
+        score != null -> "$score 分"
+        else -> statusLabel(item.status)
+    }
     Card(
         modifier = Modifier
             .widthIn(max = 350.dp)
             .fillMaxWidth()
-            .height(74.dp)
+            .heightIn(min = 74.dp)
             .testTag("history-${item.sessionId}")
-            .clickable(role = Role.Button) { onItemClick(item.sessionId) },
+            .clickable(role = Role.Button, onClickLabel = actionLabel) {
+                when {
+                    localDraft && item.draftId != null -> onReview(item.draftId)
+                    pending -> onPending()
+                    else -> onItemClick(item.sessionId)
+                }
+            },
         shape = RoundedCornerShape(17.dp),
         colors = CardDefaults.cardColors(containerColor = AppWhite),
         border = BorderStroke(1.dp, Color(0xFFDEE8E2)),
     ) {
         Row(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 11.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -121,17 +151,22 @@ internal fun HistoryCard(item: HistoryItem, onItemClick: (String) -> Unit) {
             Spacer(Modifier.width(13.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(item.songTitle, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                Text(historyMeta(item), color = TextSecondary, fontSize = 10.sp)
+                Text(historyMeta(item), color = TextSecondary, fontSize = 12.sp)
+                item.expiresAtEpochMillis?.let {
+                    val expires = Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("M 月 d 日 HH:mm"))
+                    Text("本机保留至 $expires", color = TextSecondary, fontSize = 11.sp)
+                }
             }
             val scoreShape = RoundedCornerShape(23.dp)
             Box(
                 modifier = Modifier
-                    .size(46.dp)
+                    .widthIn(min = 48.dp, max = 92.dp)
+                    .heightIn(min = 38.dp)
                     .background(statusBackground(item.status), scoreShape)
-                    .then(if (item.score != null) Modifier.border(3.dp, BrandGreen, scoreShape) else Modifier),
+                    .then(if (score != null) Modifier.border(3.dp, BrandGreen, scoreShape) else Modifier),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(item.score ?: statusLabel(item.status), color = statusColor(item.status), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Text(badge, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), color = statusColor(item.status), fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -169,6 +204,9 @@ internal fun historyMeta(
 }
 
 internal fun statusLabel(status: HistoryStatus): String = when (status) {
+    HistoryStatus.LOCAL_DRAFT -> "草稿"
+    HistoryStatus.INTERRUPTED -> "录制中断"
+    HistoryStatus.UNSUBMITTED -> "未提交"
     HistoryStatus.WAITING_NETWORK -> "等待网络"
     HistoryStatus.QUEUED -> "待上传"
     HistoryStatus.UPLOADING -> "上传中"

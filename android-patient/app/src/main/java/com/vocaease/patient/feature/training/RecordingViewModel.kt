@@ -7,6 +7,11 @@ import com.vocaease.patient.core.database.StaleAccountScopeException
 import com.vocaease.patient.core.media.RecordingCoordinator
 import com.vocaease.patient.core.media.RecordingStagingIdentity
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -23,6 +28,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+private const val TRACK_UNAVAILABLE = "音轨暂时不可用，继续播放当前音轨"
 
 data class RecordingDraftInfo(
     val draftId: String,
@@ -84,16 +91,21 @@ class RecordingViewModel(
     private val cleanupDispatcher: CoroutineDispatcher = dispatcher,
     private val referenceRepository: ReferencePitchRepository? = null,
     private val lyricsRepository: LyricsRepository? = null,
+    private val cameraStreaming: (() -> Boolean)? = null,
 ) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val lifecycleMutex = Mutex()
     private val exitMutex = Mutex()
+    private val stopPending = AtomicBoolean()
+    private val playbackChange = AtomicReference<Job?>()
     private val acknowledged = AtomicBoolean()
     private val left = AtomicBoolean()
     private var ticker: Job? = null
+    private var pitchJob: Job? = null
     private var lyricsJob: Job? = null
     private var lyricsSongId: String? = null
     private var referenceJob: Job? = null
+    private var resumeAfterExit = false
     @Volatile private var cleanupJob: Job? = null
     private val mutableState = MutableStateFlow(RecordingUiState())
     val state: StateFlow<RecordingUiState> = mutableState.asStateFlow()
@@ -101,6 +113,31 @@ class RecordingViewModel(
     init {
         scope.launch {
             coordinator.state.collect(::onRecordingState)
+        }
+        pitchJob = scope.launch {
+            coordinator.pitch.collect { sample ->
+                updateState { current ->
+                    if (left.get() || coordinator.state.value !is RecordingState.Recording || current.switchingMode || current.tuningBusy) current
+                    else current.copy(
+                        patientPitch = sample,
+                        playbackAnchors = coordinator.anchors,
+                        recordingDurationMillis = coordinator.recordingDurationMillis,
+                        playbackPositionMillis = coordinator.playbackPositionMillis,
+                        pitchHistory = appendPitch(current.pitchHistory, sample),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun appendPitch(
+        history: List<com.vocaease.patient.core.media.PitchSample>,
+        sample: com.vocaease.patient.core.media.PitchSample,
+    ): List<com.vocaease.patient.core.media.PitchSample> {
+        if (history.lastOrNull()?.recordingMs == sample.recordingMs) return history
+        return buildList(minOf(200, history.size + 1)) {
+            for (i in maxOf(0, history.size - 199) until history.size) add(history[i])
+            add(sample)
         }
     }
 
@@ -111,6 +148,7 @@ class RecordingViewModel(
             updateState { it.copy(
                 songTitle = info.songTitle,
                 totalDurationMillis = info.totalDurationMillis,
+                tuning = coordinator.tuning.value,
             ) }
             lyricsSongId = info.songId
             retryLyrics()
@@ -123,8 +161,20 @@ class RecordingViewModel(
             } else {
                 coordinator.takeOver(draftId)
             }
-            for (second in 3 downTo 1) countdownTick(second)
-            coordinator.onCountdownFinished()
+            if (cameraStreaming != null) {
+                val ready = kotlinx.coroutines.withTimeoutOrNull(8_000) {
+                    while (!cameraStreaming.invoke() && !left.get() && coordinator.state.value is RecordingState.Countdown) delay(50)
+                    cameraStreaming.invoke()
+                }
+                if (left.get() || coordinator.state.value !is RecordingState.Countdown) return@withLock
+                check(ready == true) { "前置相机未就绪" }
+            }
+            for (second in 3 downTo 1) {
+                if (!canContinueCountdown()) return@withLock
+                updateState { it.copy(recordingState = RecordingState.Countdown(second), cameraReady = true) }
+                countdownTick(second)
+            }
+            if (canContinueCountdown()) coordinator.onCountdownFinished()
         } catch (error: CancellationException) {
             throw error
         } catch (_: StaleAccountScopeException) {
@@ -134,6 +184,16 @@ class RecordingViewModel(
             interruptLocally(RecordingInterruption.CAMERA)
             runCatching { coordinator.interrupt(RecordingInterruption.CAMERA) }
         }
+    }
+
+    private suspend fun canContinueCountdown(): Boolean {
+        if (left.get() || coordinator.state.value !is RecordingState.Countdown) return false
+        if (mutableState.value.showExitConfirmation) {
+            mutableState.first { !it.showExitConfirmation || it.recordingState !is RecordingState.Countdown }
+        }
+        if (left.get() || coordinator.state.value !is RecordingState.Countdown) return false
+        check(cameraStreaming?.invoke() != false) { "前置相机预览已中断" }
+        return true
     }
 
     fun retryLyrics() {
@@ -167,9 +227,13 @@ class RecordingViewModel(
     }
 
     suspend fun requestExit() = exitMutex.withLock {
-        if (left.get() || mutableState.value.showExitConfirmation) return@withLock
+        if (left.get() || mutableState.value.showExitConfirmation || mutableState.value.showRestartConfirmation) return@withLock
         updateState { it.copy(exitBusy = true) }
         try {
+            if (cameraStreaming != null && coordinator.state.value is RecordingState.Countdown) {
+                updateState { it.copy(showExitConfirmation = true, canResumeRecording = true) }
+                return@withLock
+            }
             val active = kotlinx.coroutines.withTimeoutOrNull(10_000) {
                 coordinator.state.first { it !is RecordingState.Countdown && it !== RecordingState.Starting }
             }
@@ -178,6 +242,7 @@ class RecordingViewModel(
                 is RecordingState.Paused -> true
                 else -> false
             }
+            resumeAfterExit = active is RecordingState.Recording && paused
             if (active == null || (!paused && coordinator.state.value is RecordingState.Recording)) {
                 coordinator.interrupt(RecordingInterruption.CAMERA)
             }
@@ -189,7 +254,8 @@ class RecordingViewModel(
         if (left.get() || !mutableState.value.showExitConfirmation) return@withLock
         updateState { it.copy(exitBusy = true) }
         try {
-            val resumed = coordinator.resume()
+            val resumed = if (resumeAfterExit) coordinator.resume() else
+                coordinator.state.value is RecordingState.Paused || coordinator.state.value is RecordingState.Countdown
             updateState { it.copy(
                 showExitConfirmation = false,
                 errorMessage = if (resumed) null else "录制已中断，请返回准备页重新开始",
@@ -213,8 +279,87 @@ class RecordingViewModel(
         } finally { updateState { it.copy(exitBusy = false) } }
     }
 
-    suspend fun stop() = exitMutex.withLock {
-        if (!left.get() && !mutableState.value.showExitConfirmation && !mutableState.value.exitBusy) coordinator.stop()
+    suspend fun togglePause() {
+        if (mutableState.value.switchingMode) playbackChange.get()?.cancel()
+        exitMutex.withLock {
+            val current = mutableState.value
+            if (left.get() || current.showExitConfirmation || current.showRestartConfirmation || current.exitBusy || current.controlBusy) return@withLock
+            updateState { it.copy(controlBusy = true) }
+            try {
+                val changed = when (coordinator.state.value) {
+                    is RecordingState.Recording -> coordinator.pause()
+                    is RecordingState.Paused -> coordinator.resume()
+                    else -> return@withLock
+                }
+                if (!changed) updateState { it.copy(errorMessage = "录制状态切换失败，请保存已录部分或重新录制") }
+            } finally { updateState { it.copy(controlBusy = false) } }
+        }
+    }
+
+    suspend fun requestRestart() = exitMutex.withLock {
+        val current = mutableState.value
+        if (left.get() || current.showExitConfirmation || current.showRestartConfirmation || current.exitBusy || current.controlBusy) return@withLock
+        if (coordinator.state.value !is RecordingState.Recording && coordinator.state.value !is RecordingState.Paused && coordinator.state.value !is RecordingState.Interrupted) return@withLock
+        updateState { it.copy(controlBusy = true) }
+        try {
+            if (coordinator.state.value is RecordingState.Recording && !coordinator.pause()) return@withLock
+            updateState { it.copy(showRestartConfirmation = true) }
+        } finally { updateState { it.copy(controlBusy = false) } }
+    }
+
+    suspend fun cancelRestart() = exitMutex.withLock {
+        if (!mutableState.value.controlBusy) updateState { it.copy(showRestartConfirmation = false,
+            navigateReviewDraftId = if (coordinator.state.value is RecordingState.Reviewable) draftId else it.navigateReviewDraftId) }
+    }
+
+    suspend fun confirmRestart(): Boolean = exitMutex.withLock {
+        if (!mutableState.value.showRestartConfirmation || mutableState.value.controlBusy) return@withLock false
+        updateState { it.copy(controlBusy = true) }
+        try {
+            leave()
+            gateway.discard(draftId)
+            updateState { it.copy(showRestartConfirmation = false, navigateReviewDraftId = null) }
+            true
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) {
+            updateState { it.copy(errorMessage = "清理本次录制失败，请重试") }
+            false
+        } finally { updateState { it.copy(controlBusy = false) } }
+    }
+
+    suspend fun stop() {
+        if (!stopPending.compareAndSet(false, true)) return
+        try {
+            playbackChange.get()?.cancel()
+            exitMutex.withLock {
+                val current = mutableState.value
+                if (left.get() || current.showExitConfirmation || current.showRestartConfirmation || current.exitBusy || current.controlBusy) return@withLock
+                if (coordinator.state.value !is RecordingState.Recording && coordinator.state.value !is RecordingState.Paused) return@withLock
+                updateState { it.copy(controlBusy = true) }
+                try { coordinator.stop() }
+                finally { updateState { it.copy(controlBusy = false) } }
+            }
+        } finally {
+            stopPending.set(false)
+        }
+    }
+
+    // 只取消正在等待的音轨/调音操作，不取消界面的调用协程，也不打断草稿提交。
+    private suspend fun changePlayback(block: suspend () -> Unit) = exitMutex.withLock {
+        if (left.get() || stopPending.get()) return@withLock
+        try {
+            coroutineScope {
+                val job = currentCoroutineContext().job
+                playbackChange.set(job)
+                try {
+                    if (!stopPending.get()) block()
+                } finally {
+                    playbackChange.compareAndSet(job, null)
+                }
+            }
+        } catch (_: CancellationException) {
+            currentCoroutineContext().ensureActive()
+        }
     }
 
     suspend fun onHostStopped() = coordinator.interrupt(RecordingInterruption.CAMERA)
@@ -234,6 +379,7 @@ class RecordingViewModel(
         if (mutableState.value.recordingState is RecordingState.Reviewable) {
             coordinator.close()
             ticker?.cancel()
+            pitchJob?.cancel()
             lyricsJob?.cancel()
             referenceJob?.cancel()
             return
@@ -248,11 +394,35 @@ class RecordingViewModel(
         }
     }
 
-    suspend fun switchMode(mode:com.vocaease.patient.core.media.SongPlaybackMode) = exitMutex.withLock {
-        if(mutableState.value.switchingMode || mutableState.value.showExitConfirmation || mutableState.value.exitBusy || coordinator.state.value !is RecordingState.Recording) return@withLock
-        updateState { it.copy(switchingMode=true) }
-        try { coordinator.switchMode(mode);updateState { it.copy(activeMode=coordinator.activeMode.value) } }
-        finally { updateState { it.copy(switchingMode=false) } }
+    suspend fun switchMode(mode:com.vocaease.patient.core.media.SongPlaybackMode) = changePlayback {
+        if(mutableState.value.switchingMode || mutableState.value.showExitConfirmation || mutableState.value.exitBusy || coordinator.state.value !is RecordingState.Recording) return@changePlayback
+        updateState { it.copy(switchingMode = true, errorMessage = it.errorMessage?.takeUnless { message -> message == TRACK_UNAVAILABLE }) }
+        try {
+            val changed = try { coordinator.switchMode(mode) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { false }
+            currentCoroutineContext().ensureActive()
+            if (left.get() || stopPending.get() || coordinator.state.value !is RecordingState.Recording) return@changePlayback
+            updateState { it.copy(
+                activeMode = coordinator.activeMode.value,
+                playbackAnchors = coordinator.anchors,
+                errorMessage = if (changed) null else TRACK_UNAVAILABLE,
+            ) }
+        } finally { updateState { it.copy(switchingMode = false) } }
+    }
+
+    suspend fun setTuning(value: com.vocaease.patient.core.media.PlaybackTuning) = changePlayback {
+        val current = mutableState.value
+        if (left.get() || current.controlBusy || current.exitBusy || current.showExitConfirmation ||
+            current.showRestartConfirmation || current.switchingMode ||
+            (coordinator.state.value !is RecordingState.Recording && coordinator.state.value !is RecordingState.Paused)) return@changePlayback
+        updateState { it.copy(tuningBusy = true) }
+        try {
+            val applied = coordinator.setTuning(value)
+            updateState { it.copy(tuning = coordinator.tuning.value, playbackAnchors = coordinator.anchors,
+                playbackPositionMillis = coordinator.playbackPositionMillis,
+                errorMessage = if (applied) null else "音调或速度调整失败，已保留原设置") }
+        } finally { updateState { it.copy(tuningBusy = false) } }
     }
 
     fun consumeReviewNavigation() {
@@ -277,6 +447,7 @@ class RecordingViewModel(
         } finally {
             coordinator.close()
             ticker?.cancel()
+            pitchJob?.cancel()
             lyricsJob?.cancel()
             referenceJob?.cancel()
         }
@@ -315,7 +486,7 @@ class RecordingViewModel(
                 updateState {
                     it.copy(
                         recordingDurationMillis = recordingState.durationMillis,
-                        navigateReviewDraftId = if (it.showExitConfirmation || it.exitBusy) null else draftId,
+                        navigateReviewDraftId = if (it.showExitConfirmation || it.showRestartConfirmation || it.exitBusy) null else draftId,
                     )
                 }
             }
@@ -326,7 +497,11 @@ class RecordingViewModel(
                 }
                 updateState { it.copy(errorMessage = recordingState.reason.patientMessage()) }
             }
-            is RecordingState.Paused -> ticker?.cancel()
+            is RecordingState.Paused -> {
+                ticker?.cancel()
+                val silence = com.vocaease.patient.core.media.PitchSample(coordinator.recordingDurationMillis, null, 0f)
+                updateState { it.copy(patientPitch = silence, pitchHistory = (it.pitchHistory + silence).takeLast(200)) }
+            }
             else -> Unit
         }
     }
@@ -343,15 +518,14 @@ class RecordingViewModel(
                             recordingDurationMillis = duration,
                             playbackPositionMillis = playbackPosition,
                             activeMode = coordinator.activeMode.value,
-                            patientPitch = coordinator.pitch.value,
                             playbackAnchors = coordinator.anchors,
-                            pitchHistory = if(current.pitchHistory.lastOrNull()?.recordingMs == coordinator.pitch.value.recordingMs) current.pitchHistory else (current.pitchHistory + coordinator.pitch.value).takeLast(160),
+                            tuning = coordinator.tuning.value,
                         )
                     } else {
                         current
                     }
                 }
-                delay(50)
+                delay(32)
             }
         }
     }

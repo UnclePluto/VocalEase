@@ -138,6 +138,8 @@ private class AndroidCameraXBackend(
             }
             val preview = Preview.Builder().build().also { it.setSurfaceProvider(surfaceProvider) }
             val recorder = Recorder.Builder()
+                // 为半速长曲预留上传空间，实际码率仍受设备支持范围影响。
+                .setTargetVideoEncodingBitRate(4_000_000)
                 .setQualitySelector(
                     QualitySelector.fromOrderedList(
                         listOf(Quality.HD, Quality.SD),

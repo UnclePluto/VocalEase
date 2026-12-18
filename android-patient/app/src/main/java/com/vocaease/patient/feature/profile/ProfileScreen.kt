@@ -60,6 +60,7 @@ fun ProfileScreen(
     modifier: Modifier = Modifier,
     historyItems: List<HistoryItem> = emptyList(),
     onHistoryItemClick: (String) -> Unit = {},
+    onReview: (String) -> Unit = {},
 ) {
     val hasPatientContent = state.patientStatus == ProfilePatientStatus.CONTENT ||
         (state.patientStatus == ProfilePatientStatus.ERROR && state.patientName.isNotBlank())
@@ -130,7 +131,7 @@ fun ProfileScreen(
                 Spacer(Modifier.width(14.dp))
                 Column {
                     Text(
-                        "早上好，${state.patientName.ifBlank { "患者" }}",
+                        "你好，${state.patientName.ifBlank { "患者" }}",
                         color = TextPrimary,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
@@ -154,7 +155,7 @@ fun ProfileScreen(
                 modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
             ) {
                 StatisticCard(
-                    label = "演唱总歌曲数",
+                    label = "已完成演唱",
                     value = state.lifetimeCompletedSongs.toString(),
                     unit = "首歌曲",
                     icon = "♪",
@@ -163,7 +164,7 @@ fun ProfileScreen(
                     modifier = Modifier.weight(1f),
                 )
                 StatisticCard(
-                    label = "演唱总时长",
+                    label = "累计演唱时长",
                     value = durationValue(state.lifetimeDurationSeconds),
                     unit = durationUnit(state.lifetimeDurationSeconds),
                     icon = "◷",
@@ -173,7 +174,7 @@ fun ProfileScreen(
                 )
             }
         }
-        if (hasPatientContent) item {
+        if (hasPatientContent || historyItems.isNotEmpty()) item {
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     if (historyItems.isEmpty()) "演唱与治疗" else "演唱历史",
@@ -191,8 +192,8 @@ fun ProfileScreen(
             }
         }
         if (hasPatientContent && historyItems.isEmpty()) item { ProfileEntry("演唱历史", "查看全部记录", onHistoryClick) }
-        if (hasPatientContent) items(historyItems.take(4), key = { "history-${it.sessionId}" }) { item ->
-            HistoryCard(item, onHistoryItemClick)
+        items(historyItems.take(4), key = { "history-${it.sessionId}" }) { item ->
+            HistoryCard(item, onHistoryItemClick, onReview, onPendingUploadsClick)
         }
         if (hasPatientContent && historyItems.isNotEmpty()) item { Spacer(Modifier.height(20.dp)) }
         if (hasPatientContent) item {

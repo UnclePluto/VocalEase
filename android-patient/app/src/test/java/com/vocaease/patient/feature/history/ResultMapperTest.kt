@@ -4,6 +4,8 @@ import com.vocaease.patient.core.network.dto.AnalysisTaskStatus
 import com.vocaease.patient.core.network.dto.AnalysisTaskType
 import com.vocaease.patient.core.network.dto.AnalysisTimeSeries
 import com.vocaease.patient.core.network.dto.MediaType
+import com.vocaease.patient.core.network.dto.MusicFeedbackDto
+import com.vocaease.patient.core.network.dto.MusicPhraseDto
 import com.vocaease.patient.core.network.dto.PatientSnapshot
 import com.vocaease.patient.core.network.dto.SessionMedia
 import com.vocaease.patient.core.network.dto.SessionStatus
@@ -193,6 +195,30 @@ class ResultMapperTest {
         assertEquals("面部分析失败", model.safeFailureSummary)
     }
 
+    @Test
+    fun `演示分析不输出临床评分或伪音高且可独立显示录音逐句反馈`() {
+        val phrase = MusicPhraseDto(550, 1500, 600, 73, -15)
+        val feedback = MusicFeedbackDto(1, "recorded_audio", 2000, listOf(phrase))
+        val mock = result(isMock = true, series = mapOf("pitch_hz" to AnalysisTimeSeries(20, listOf(220.0))))
+        val session = session(SessionStatus.COMPLETED, 95, mock).copy(musicFeedback = feedback)
+        val model = ResultMapper.map(session)
+        assertEquals("演示结果", model.mockLabel)
+        assertNull(model.overallScore)
+        assertTrue(model.pitchPoints.isEmpty())
+        assertEquals(listOf(phrase), model.phrases)
+        assertTrue(ResultMapper.map(session.copy(musicFeedback = feedback.copy(source = "demo"))).phrases.isEmpty())
+        assertTrue(ResultMapper.map(session.copy(musicFeedback = feedback.copy(durationMs = 1400))).phrases.isEmpty())
+        assertTrue(ResultMapper.map(session.copy(status = SessionStatus.PROCESSING)).phrases.isEmpty())
+    }
+
+    @Test
+    fun `仅会话或单项任一标记为演示都不显示得分`() {
+        val real = session(SessionStatus.COMPLETED, 95, result())
+        assertEquals("95", ResultMapper.map(real).overallScore)
+        assertNull(ResultMapper.map(real.copy(isMock = true)).overallScore)
+        assertNull(ResultMapper.map(real.copy(analysisResults = listOf(result(isMock = true)))).overallScore)
+    }
+
     private fun session(
         status: SessionStatus,
         score: Int? = null,
@@ -222,7 +248,7 @@ class ResultMapperTest {
         status: AnalysisTaskStatus = AnalysisTaskStatus.SUCCEEDED,
         series: Map<String, AnalysisTimeSeries> = emptyMap(),
         errorSummary: String = "",
-        isMock: Boolean? = true,
+        isMock: Boolean? = false,
         generation: Int = 1,
         taskType: AnalysisTaskType = AnalysisTaskType.SINGING_AUDIO_METRICS,
     ) = SingingAnalysisResult(
@@ -230,7 +256,7 @@ class ResultMapperTest {
         taskType = taskType,
         status = status,
         generation = generation,
-        protocolVersion = "mock-v1",
+        protocolVersion = if (isMock == true) "mock-v1" else "1.0",
         isMock = isMock,
         payload = UnavailableAnalysisPayload,
         timeSeries = series,

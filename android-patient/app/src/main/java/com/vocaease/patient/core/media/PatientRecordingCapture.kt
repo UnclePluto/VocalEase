@@ -22,12 +22,18 @@ class PatientRecordingCapture(
     private val samples=Channel<PcmBlock>(Channel.CONFLATED)
     private val pitchState=MutableStateFlow(PitchSample(0,null,0f))
     override val pitch=pitchState.asStateFlow()
-    override var captureStartNanos:Long?=null;private set
+    @Volatile override var captureStartNanos:Long?=null;private set
     private val firstPcm=CompletableDeferred<Long>()
     private var output:File?=null;private var patientAudio:File?=null;private var videoStart=0L
     init {
         microphone.onFailure = { failure -> firstPcm.completeExceptionally(failure);scope.launch { if (!released.get()) { camera.stop(); listener(CaptureEvent.Failure(RecordingInterruption.AUDIO)) } } }
-        scope.launch { val detector=PitchDetector();for(block in samples) pitchState.value=detector.detect(block.samples,block.sampleRate,((block.firstSampleNanos-(captureStartNanos ?: block.firstSampleNanos))/1_000_000).coerceAtLeast(0)) }
+        scope.launch {
+            val detector = PitchDetector()
+            for (block in samples) {
+                val origin = captureStartNanos ?: continue
+                pitchState.value = detector.detect(block.samples, block.sampleRate, block.centerMillisSince(origin))
+            }
+        }
         camera.listener={event ->
             if(!released.get()) when(event) {
                 CaptureEvent.Started -> {

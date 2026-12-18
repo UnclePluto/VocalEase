@@ -3,6 +3,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlaybackMetadataRecorderTest {
+    @Test fun repeatedReadsShareAnImmutableSnapshotUntilAnActualChange() {
+        val recorder = recorder()
+        recorder.record(0, 0, SongPlaybackMode.ORIGINAL, true)
+        val first = recorder.snapshot()
+        assertSame(first, recorder.snapshot())
+        recorder.record(20, 20, SongPlaybackMode.ACCOMPANIMENT, true)
+        val second = recorder.snapshot()
+        assertNotSame(first, second)
+        assertEquals(1, first.anchors.size)
+        assertEquals(2, second.anchors.size)
+        assertEquals(44100, recorder.finish(100, 44100).sampleRate)
+    }
+
+    @Test fun tuningChangesKeepPerSegmentParametersAndExtrapolateTailAtActualRate() {
+        val recorder = recorder()
+        recorder.record(0, 0, SongPlaybackMode.ACCOMPANIMENT, true)
+        recorder.record(1000, 1000, SongPlaybackMode.ACCOMPANIMENT, true, PlaybackTuning(2, .5f))
+        // 暂停期间同一有效时刻再次调整，保存最后一次，不因毫秒相同而丢弃。
+        recorder.record(1000, 1000, SongPlaybackMode.ACCOMPANIMENT, true, PlaybackTuning(-2, 2f))
+        val metadata = recorder.finish(1500, 48000)
+        assertEquals(2, metadata.schemaVersion)
+        assertEquals(-2, metadata.anchors.last().pitchSemitones)
+        assertEquals(2000L, metadata.anchors.last().songMs)
+        assertEquals(0, metadata.anchors.first().pitchSemitones)
+    }
+
     @Test fun truncatedEndpointPreservesTailAndPausedBoundary() {
         for (playing in listOf(true, false)) {
             val recorder=recorder()

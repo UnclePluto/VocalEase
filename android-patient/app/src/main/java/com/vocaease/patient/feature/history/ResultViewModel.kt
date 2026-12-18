@@ -112,7 +112,10 @@ class ResultViewModel(
     }
 
     companion object {
-        private val TERMINAL_STATES = setOf(ResultContentState.COMPLETED, ResultContentState.FAILED, ResultContentState.CANCELLED)
+        private val TERMINAL_STATES = setOf(
+            ResultContentState.COMPLETED, ResultContentState.FAILED,
+            ResultContentState.CANCELLED, ResultContentState.UNSUBMITTED,
+        )
         private const val MINIMUM_RETRY_MILLIS = 3_000L
         private const val MAXIMUM_RETRY_MILLIS = 300_000L
 

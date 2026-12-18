@@ -8,7 +8,7 @@ apkanalyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
 
 "$project_dir/gradlew" -p "$project_dir" :app:assembleDebug >/dev/null
 
-expected_permissions=$'android.permission.ACCESS_NETWORK_STATE\nandroid.permission.CAMERA\nandroid.permission.FOREGROUND_SERVICE\nandroid.permission.FOREGROUND_SERVICE_DATA_SYNC\nandroid.permission.INTERNET\nandroid.permission.POST_NOTIFICATIONS\nandroid.permission.RECORD_AUDIO\nandroid.permission.WAKE_LOCK'
+expected_permissions=$'android.permission.ACCESS_NETWORK_STATE\nandroid.permission.CAMERA\nandroid.permission.FOREGROUND_SERVICE\nandroid.permission.FOREGROUND_SERVICE_DATA_SYNC\nandroid.permission.INTERNET\nandroid.permission.POST_NOTIFICATIONS\nandroid.permission.RECORD_AUDIO\nandroid.permission.REQUEST_INSTALL_PACKAGES\nandroid.permission.WAKE_LOCK'
 merged_permissions="$(
   rg -o 'android:name="android\.permission\.[A-Z_]+"' "$merged_manifest" \
     | cut -d'"' -f2 \

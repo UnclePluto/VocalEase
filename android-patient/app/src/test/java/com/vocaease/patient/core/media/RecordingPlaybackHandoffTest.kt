@@ -11,6 +11,37 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RecordingPlaybackHandoffTest {
+    @Test fun startupRejectedOrPlaybackFailedIsDeliveredExactlyOnce() {
+        for (reject in listOf(true, false)) {
+            val preview = HandoffPreview().apply { rejectPlay = reject }
+            val registry = RecordingPlaybackHandoff(Dispatchers.Unconfined)
+            registry.offer("draft", preview)
+            val playback = requireNotNull(registry.take("draft"))
+            var errors = 0
+            var ends = 0
+            playback.setOnPlaybackError { errors++ }
+            playback.setOnEnded { ends++ }
+            playback.play()
+            assertEquals(if (reject) 1 else 0, errors)
+            preview.emit(PreviewState.Error("播放失败"))
+            preview.emit(PreviewState.Ended)
+            assertEquals(1, errors)
+            assertEquals(0, ends)
+            playback.stop()
+        }
+    }
+
+    @Test fun previewTuningSurvivesHandoffAndCanChangeDuringSinging() = runBlocking {
+        val preview = HandoffPreview()
+        preview.setTuning(PlaybackTuning(-2, .8f))
+        val registry = RecordingPlaybackHandoff(Dispatchers.Unconfined)
+        registry.offer("tuned", preview)
+        val playback = requireNotNull(registry.take("tuned"))
+        assertEquals(PlaybackTuning(-2, .8f), playback.tuning.value)
+        assertTrue(playback.setTuning(PlaybackTuning(2, 1.2f)))
+        assertEquals(PlaybackTuning(2, 1.2f), preview.tuning.value)
+        playback.stop()
+    }
     @Test
     fun `预缓冲session只能由同一draft取走一次且保留播放位置`() = runBlocking {
         val preview = HandoffPreview().apply { position = 1_234 }
@@ -85,14 +116,17 @@ class RecordingPlaybackHandoffTest {
 }
 
 private class HandoffPreview : PreviewSession {
+    override val tuning = MutableStateFlow(PlaybackTuning())
+    override suspend fun setTuning(value: PlaybackTuning): Boolean { tuning.value = value; return true }
     private val mutable = MutableStateFlow<PreviewState>(PreviewState.Buffered)
     override val state: StateFlow<PreviewState> = mutable
     override val currentPositionMillis: Long get() = position
     var position = 0L
+    var rejectPlay = false
     var playCount = 0
     var releaseCount = 0
     override suspend fun prepare(songId: String) = Unit
-    override suspend fun play(): Boolean { playCount += 1; return true }
+    override suspend fun play(): Boolean { playCount += 1; return !rejectPlay }
     override suspend fun pause(): Boolean = true
     override fun release() { releaseCount += 1 }
     override suspend fun awaitReleased() = Unit

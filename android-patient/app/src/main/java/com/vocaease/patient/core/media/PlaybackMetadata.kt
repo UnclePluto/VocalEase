@@ -10,6 +10,8 @@ data class PlaybackAnchor(
     val track: SongPlaybackMode,
     val playing: Boolean,
     val segment: Int,
+    @SerialName("pitch_semitones") val pitchSemitones: Int = 0,
+    val speed: Float = 1f,
 )
 
 @Serializable
@@ -28,11 +30,13 @@ data class PlaybackMetadata(
     @SerialName("mode_changes") val modeChanges: List<ModeChange>,
 ) {
     init {
-        require(schemaVersion == 1 && sampleRate in setOf(44100, 48000))
+        require(schemaVersion in 1..2 && sampleRate in setOf(44100, 48000))
         java.util.UUID.fromString(sourceAssetId); java.util.UUID.fromString(accompanimentAssetId)
         referenceVersion?.let(java.util.UUID::fromString)
         require(anchors.size in 1..10000 && modeChanges.size <= 1000)
         require(anchors.all { it.recordingMs >= 0 && it.songMs >= 0 && it.segment >= 0 })
+        require(anchors.all { it.pitchSemitones in -6..6 && it.speed.isFinite() && it.speed in .5f..2f })
+        require(schemaVersion == 2 || anchors.all { it.pitchSemitones == 0 && it.speed == 1f })
         require(anchors.zipWithNext().all { (a, b) -> b.recordingMs > a.recordingMs && b.segment >= a.segment && (a.segment != b.segment || b.songMs >= a.songMs) })
     }
 }

@@ -71,6 +71,7 @@ class VocaEaseHistoryRemoteSource(
                 durationSeconds = session.durationSeconds,
                 status = session.status.toHistoryStatus(),
                 score = session.score?.toDouble(),
+                isMock = session.isMock,
                 analysisGeneration = session.analysisGeneration,
                 updatedAtEpochMillis = session.updatedAt.toEpochMilli(),
             )
@@ -239,7 +240,7 @@ private fun SessionStatus.toHistoryStatus(): HistoryStatus = when (this) {
     SessionStatus.COMPLETED -> HistoryStatus.COMPLETED
     SessionStatus.FAILED -> HistoryStatus.FAILED
     SessionStatus.CANCELLED -> HistoryStatus.CANCELLED
-    SessionStatus.CREATED, SessionStatus.AWAITING_UPLOAD -> HistoryStatus.QUEUED
+    SessionStatus.CREATED, SessionStatus.AWAITING_UPLOAD -> HistoryStatus.UNSUBMITTED
 }
 
 internal fun SessionStatus.toAnalysisStatus(): AnalysisStatus = when (this) {

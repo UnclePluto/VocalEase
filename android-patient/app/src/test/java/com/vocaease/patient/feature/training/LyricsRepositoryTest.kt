@@ -5,6 +5,18 @@ import kotlinx.coroutines.CancellationException
 import org.junit.Assert.*
 import org.junit.Test
 class LyricsRepositoryTest {
+    @Test fun `仅同一曲目同一回执允许复用准备页歌词`() = runBlocking {
+        val fingerprint = "a".repeat(64)
+        val data = SongLyricsDto(listOf(LyricLineDto(30, "歌词")), fingerprint)
+        val repo = LyricsRepository { data }
+        assertNull(repo.matchingSnapshot("song", fingerprint))
+        assertTrue(repo.load("song") is LyricsState.Ready)
+        assertNull(repo.matchingSnapshot("song", null))
+        assertNull(repo.matchingSnapshot("song", "b".repeat(64)))
+        assertNull(repo.matchingSnapshot("other", fingerprint))
+        assertSame(data, repo.matchingSnapshot("song", fingerprint))
+    }
+
     @Test fun `时间线以播放位置选择歌词且空行保留间奏`() = runBlocking {
         val repository = LyricsRepository { SongLyricsDto(listOf(LyricLineDto(1000,"第一句"),LyricLineDto(3000,""),LyricLineDto(5000,"第二句"))) }
         val result = repository.load("song") as LyricsState.Ready

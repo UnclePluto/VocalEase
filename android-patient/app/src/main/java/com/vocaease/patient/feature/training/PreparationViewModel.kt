@@ -15,6 +15,9 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,6 +55,7 @@ data class CreatedTrainingSession(
     val sessionId: UUID,
     val patientId: UUID,
     val song: PreparationSong,
+    val playback: com.vocaease.patient.core.network.dto.PlaybackBindingDto? = null,
 )
 
 fun interface TrainingSessionCreator {
@@ -93,9 +97,11 @@ interface PreparationSavedState {
 }
 
 data class PreparationUiState(
+    val tuning: com.vocaease.patient.core.media.PlaybackTuning = com.vocaease.patient.core.media.PlaybackTuning(),
     val song: PreparationSong? = null,
     val lyrics: LyricsState = LyricsState.Unavailable,
     val previewState: PreviewState = PreviewState.Idle,
+    val previewPositionMillis: Long = 0,
     val previewMode: com.vocaease.patient.core.media.SongPlaybackMode = com.vocaease.patient.core.media.SongPlaybackMode.ORIGINAL,
     val preflight: PreflightResult = PreflightResult(
         blockers = setOf(
@@ -125,7 +131,7 @@ class PreparationViewModel(
     private val storageProvider: PreparationDraftStoreProvider,
     private val sessionCreator: TrainingSessionCreator,
     private val savedState: PreparationSavedState,
-    private val countdownTick: suspend (Int) -> Unit,
+    private val countdownTick: (suspend (Int) -> Unit)?,
     private val idFactory: () -> String,
     private val clock: () -> Long,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -146,7 +152,18 @@ class PreparationViewModel(
 
     init {
         viewModelScope.launch(dispatcher) {
-            preview.state.drop(1).collect { refreshReadiness() }
+            preview.state.drop(1).collect { if (!previewHandedOff.get()) refreshReadiness() }
+        }
+        viewModelScope.launch(dispatcher) {
+            preview.state.collectLatest { status ->
+                do {
+                    if (previewHandedOff.get()) return@collectLatest
+                    val position = preview.currentPositionMillis
+                    updateState { it.copy(previewPositionMillis = position, previewMode = preview.activeMode.value) }
+                    if (status != PreviewState.Playing) break
+                    delay(100)
+                } while (true)
+            }
         }
     }
 
@@ -181,6 +198,10 @@ class PreparationViewModel(
             publishLoadFailure()
         } catch (error: NetworkContractException) {
             publishLoadFailure()
+        } catch (_: IllegalStateException) {
+            publishLoadFailure()
+        } catch (_: IllegalArgumentException) {
+            publishLoadFailure()
         }
     }
 
@@ -190,7 +211,7 @@ class PreparationViewModel(
             if (request != readinessGeneration.get()) return@withLock
             val song = currentState().song ?: return@withLock
             val readiness = readinessSource.inspect(
-                song.durationSeconds.toLong(),
+                kotlin.math.ceil(song.durationSeconds / preview.tuning.value.speed.toDouble()).toLong(),
                 preview.state.value.isReadyForTraining(),
             )
             if (request != readinessGeneration.get()) return@withLock
@@ -198,6 +219,8 @@ class PreparationViewModel(
             updateState { current ->
                 if (current.song?.id != song.id) current else current.copy(
                     previewState = currentPreview,
+                    previewPositionMillis = preview.currentPositionMillis,
+                    previewMode = preview.activeMode.value,
                     preflight = TrainingPreflight.evaluate(
                         readiness.copy(previewBuffered = currentPreview.isReadyForTraining()),
                     ),
@@ -260,15 +283,21 @@ class PreparationViewModel(
                     checkOperation(operation)
                     store.bindServerSession(draft.draftId, session)
                     draft = requireNotNull(store.find(draft.draftId))
+                    if (draft.serverSessionId == session.sessionId.toString() && session.song.id == song.id) {
+                        session.playback?.let { preview.rememberBinding(session.sessionId.toString(), it) }
+                    }
                 }
                 val sessionId = draft.serverSessionId ?: throw SessionBindingMismatchException()
-                if (!kotlinx.coroutines.withTimeout(20_000) { preview.bindSession(sessionId) }) throw IllegalStateException("演唱伴奏准备失败")
+                if (withTimeoutOrNull(20_000) { preview.bindSession(sessionId) } != true) {
+                    publishCreationFailure("伴奏准备失败，请检查网络并重试")
+                    return@withLock
+                }
                 checkOperation(operation)
-                if (draft.status != PreparationDraftStatus.HANDOFF_PENDING) {
+                if (countdownTick != null && draft.status != PreparationDraftStatus.HANDOFF_PENDING) {
                     for (second in 3 downTo 1) {
                         checkOperation(operation)
                         updateState { it.copy(countdownSecond = second) }
-                        countdownTick(second)
+                        countdownTick.invoke(second)
                         checkOperation(operation)
                         val persisted = store.find(draft.draftId)
                             ?: throw SessionBindingMismatchException()
@@ -284,6 +313,10 @@ class PreparationViewModel(
                     }
                 }
                 checkOperation(operation)
+                if (!preview.state.value.isReadyForTraining() || preview.state.value == PreviewState.Ended) {
+                    publishCreationFailure("音轨已中断，请重试")
+                    return@withLock
+                }
                 store.markHandoffPending(draft.draftId, sessionId) {
                     var offered = false
                     try {
@@ -330,19 +363,37 @@ class PreparationViewModel(
         return result
     }
 
+    suspend fun setTuning(value: com.vocaease.patient.core.media.PlaybackTuning): Boolean {
+        if (currentState().isCreatingSession) return false
+        val applied = preview.setTuning(value)
+        updateState { it.copy(tuning = preview.tuning.value,
+            errorMessage = if (applied) null else "音调或速度调整失败，已保留原设置") }
+        if (applied) refreshReadiness()
+        return applied
+    }
+
     suspend fun togglePreview(): Boolean {
         if (currentState().isCreatingSession) return false
         return when (preview.state.value) {
             PreviewState.Buffered -> preview.play()
             PreviewState.Playing -> preview.pause()
+            PreviewState.Ended -> preview.rewindToStart() && preview.play()
             else -> false
         }
     }
 
     suspend fun retryPreview() {
         val song = currentState().song ?: return
-        preview.prepare(song.id.toString())
-        refreshReadiness()
+        if (currentState().isCreatingSession || previewHandedOff.get()) return
+        updateState { it.copy(errorMessage = null) }
+        try {
+            preview.prepare(song.id.toString())
+            refreshReadiness()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            publishLoadFailure()
+        }
     }
 
     fun consumeRecordingNavigation() {
@@ -454,4 +505,4 @@ private fun PreparationDraft.isActiveFor(song: PreparationSong): Boolean =
     songId == song.id.toString() && status in ACTIVE_PREPARATION_STATUSES
 
 private fun PreviewState.isReadyForTraining(): Boolean =
-    this is PreviewState.Buffered || this is PreviewState.Playing
+    this is PreviewState.Buffered || this is PreviewState.Playing || this is PreviewState.Ended

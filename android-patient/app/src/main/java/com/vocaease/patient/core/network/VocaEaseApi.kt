@@ -65,6 +65,7 @@ internal interface VocaEaseApi {
         @Path("song_id") songId: String,
         @Tag authContext: AuthRequestContext = AuthRequestContext.Current,
         @Query("track") track: String = "source",
+        @Query("include_accompaniment") includeAccompaniment: Boolean? = null,
     ): ApiEnvelope<PrivateUrlDto>
 
     @POST("api/v1/patient/singing-sessions/{session_id}/song-playback/")

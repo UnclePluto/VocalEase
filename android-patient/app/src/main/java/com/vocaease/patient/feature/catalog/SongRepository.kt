@@ -101,6 +101,7 @@ class SongRepository(
             synchronizeLeaseLocked()
             val currentLease = lease ?: return
             val current = mutableSnapshot.value
+            if (current.isLoading || current.isLoadingMore) return
             val nextPage = current.nextPage ?: return
             mutableSnapshot.value = current.copy(isLoadingMore = true, errorMessage = null)
             LoadMoreRequest(currentLease, requestGeneration, pagingSource, current.keyword, nextPage)
@@ -115,8 +116,8 @@ class SongRepository(
                             songs = (current.songs + page.songs).distinctBy { it.id },
                             totalCount = page.totalCount,
                             nextPage = page.nextPage(),
-                        errorMessage = null,
-                        isLoadingMore = false,
+                            errorMessage = null,
+                            isLoadingMore = false,
                         )
                     }
                 }

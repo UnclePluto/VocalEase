@@ -13,6 +13,7 @@ class CameraFramingTest {
     @get:Rule val composeRule=createAndroidComposeRule<ComponentActivity>()
     @Test fun smallScreenKeepsStopAndLowerFaceGuideReachable() {
         composeRule.setContent { Box(Modifier.requiredSize(320.dp,568.dp)) { RecordingScreen(RecordingUiState(recordingState=RecordingState.Recording(1,0)),{}, {}, {}) } }
+        composeRule.onNodeWithTag("front-camera-preview").assertHeightIsAtLeast(100.dp)
         composeRule.onNodeWithTag("lower-face-neck-guide").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("结束录制").assertIsDisplayed()
         composeRule.onNodeWithText("请让嘴部、下颌和颈部位于引导区域内").assertIsDisplayed()

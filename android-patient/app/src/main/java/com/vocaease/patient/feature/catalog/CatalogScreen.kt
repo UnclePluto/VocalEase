@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,6 +28,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,7 +67,8 @@ fun CatalogScreen(
     onSongClick: (CatalogSongUi) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var searchVisible by remember { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    var searchVisible by remember { mutableStateOf(state.keyword.isNotBlank()) }
     var query by remember(state.keyword) { mutableStateOf(state.keyword) }
 
     LazyColumn(
@@ -84,8 +88,17 @@ fun CatalogScreen(
                 searchVisible = searchVisible,
                 query = query,
                 onQueryChange = { query = it },
-                onSearchToggle = { searchVisible = !searchVisible },
-                onSearch = { onSearch(query) },
+                onSearchToggle = {
+                    searchVisible = !searchVisible
+                    if (!searchVisible) {
+                        query = ""
+                        if (state.keyword.isNotBlank()) onSearch("")
+                    }
+                },
+                onSearch = {
+                    focus.clearFocus()
+                    onSearch(query)
+                },
             )
         }
         item {
@@ -118,7 +131,11 @@ fun CatalogScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "热门歌曲",
+                    when {
+                        state.errorMessage != null && state.songs.isNotEmpty() -> "上次加载的歌曲"
+                        state.keyword.isNotBlank() -> "搜索结果"
+                        else -> "全部歌曲"
+                    },
                     color = TextPrimary,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
@@ -127,13 +144,24 @@ fun CatalogScreen(
                 Text("${state.totalSongCount} 首", color = TextSecondary, fontSize = 12.sp)
             }
         }
-        itemsIndexed(state.songs, key = { _, song -> song.id }) { index, song ->
-            SongCard(
-                song = song,
-                coverColor = songCoverColor(index),
-                enabled = state.canStartTraining,
-                onClick = { onSongClick(song) },
-            )
+        if (state.isLoading && state.songs.isEmpty()) item {
+            Box(Modifier.fillMaxWidth().height(96.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(26.dp).semantics { contentDescription = "正在加载歌曲" })
+            }
+        }
+        if (!state.isLoading && state.errorMessage == null && state.songs.isEmpty() &&
+            state.patientStatus != PatientUiStatus.INITIAL
+        ) item {
+            Column(Modifier.fillMaxWidth().padding(vertical = 18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                val filtering = state.keyword.isNotBlank()
+                Text(if (filtering) "没有找到匹配的歌曲或歌手" else "曲库暂时没有歌曲", color = TextSecondary)
+                TextButton(onClick = {
+                    if (filtering) {
+                        query = ""
+                        onSearch("")
+                    } else onRetry()
+                }) { Text(if (filtering) "查看全部歌曲" else "重新加载") }
+            }
         }
         state.errorMessage?.let { message ->
             item {
@@ -147,6 +175,14 @@ fun CatalogScreen(
                     }
                 }
             }
+        }
+        itemsIndexed(state.songs, key = { _, song -> song.id }) { index, song ->
+            SongCard(
+                song = song,
+                coverColor = songCoverColor(index),
+                enabled = state.canStartTraining,
+                onClick = { onSongClick(song) },
+            )
         }
         if (state.canLoadMore) {
             item {
@@ -223,6 +259,12 @@ private fun CatalogHeader(
                 value = query,
                 onValueChange = onQueryChange,
                 placeholder = { Text("搜索歌曲或歌手") },
+                trailingIcon = {
+                    if (query.isNotEmpty()) IconButton(
+                        onClick = { onQueryChange(""); onSearch() },
+                        modifier = Modifier.semantics { contentDescription = "清空搜索" },
+                    ) { Text("×", color = TextPrimary, fontSize = 20.sp) }
+                },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onSearch() }),
@@ -246,7 +288,7 @@ private fun SongCard(
         enabled = enabled,
         modifier = Modifier
             .fillMaxWidth()
-            .height(72.dp)
+            .heightIn(min = 72.dp)
             .testTag("song-card-${song.id}"),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
@@ -257,7 +299,7 @@ private fun SongCard(
     ) {
         Row(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
                 .padding(11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

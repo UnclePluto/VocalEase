@@ -2,7 +2,8 @@ package com.vocaease.patient.feature.training
 
 import androidx.lifecycle.ViewModel
 import com.vocaease.patient.core.database.DraftState
-import com.vocaease.patient.core.database.StaleAccountScopeException
+import com.vocaease.patient.core.media.ReviewMix
+import com.vocaease.patient.core.media.ReviewBackingState
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
@@ -68,6 +69,7 @@ interface ReviewDraftGateway {
 sealed interface ReviewPlayerEvent {
     data class Playing(val isPlaying: Boolean, val positionMillis: Long) : ReviewPlayerEvent
     data class Position(val positionMillis: Long) : ReviewPlayerEvent
+    data class Backing(val state: ReviewBackingState) : ReviewPlayerEvent
     data object Ended : ReviewPlayerEvent
     data object Failed : ReviewPlayerEvent
 }
@@ -83,6 +85,8 @@ interface ReviewPlayer {
     suspend fun play()
     suspend fun pause()
     suspend fun seekTo(positionMillis: Long)
+    suspend fun prepareBacking(draft: ReviewDraft) {}
+    suspend fun setMix(mix: ReviewMix) {}
     suspend fun releaseAndAwait()
 }
 
@@ -100,17 +104,18 @@ data class ReviewUiState(
     val canConfirm: Boolean = false,
     val busy: Boolean = false,
     val errorMessage: String? = null,
-    val navigateRecordingDraftId: String? = null,
     val navigatePreparationSongId: String? = null,
     val navigatePendingUploadDraftId: String? = null,
     val navigateBack: Boolean = false,
+    val mix: ReviewMix = ReviewMix(),
+    val backingState: ReviewBackingState = ReviewBackingState.UNAVAILABLE,
 )
 
 class ReviewViewModel(
     private val draftId: String,
     private val gateway: ReviewDraftGateway,
     private val player: ReviewPlayer,
-    dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
 ) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val operationMutex = Mutex()
@@ -133,7 +138,7 @@ class ReviewViewModel(
     suspend fun load() = operationMutex.withLock {
         if (left.get()) return@withLock
         try {
-            val loaded = gateway.load(draftId)
+            val loaded = kotlinx.coroutines.withContext(dispatcher) { gateway.load(draftId) }
             draft = loaded
             val valid = loaded.media as? ReviewMediaValidation.Valid
             val allowedState = loaded.state == DraftState.REVIEW_READY || loaded.state == DraftState.INTERRUPTED
@@ -149,11 +154,33 @@ class ReviewViewModel(
                 canConfirm = canPlayback && loaded.state == DraftState.REVIEW_READY,
                 errorMessage = if (canPlayback) null else "录制文件不完整，请重新录制",
             )
-            if (canPlayback) player.load(valid.video, ReviewMediaKind.VIDEO, 0, false)
+            if (canPlayback) {
+                player.load(valid.video, ReviewMediaKind.VIDEO, 0, false)
+                player.prepareBacking(loaded)
+            }
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
             failClosed("账号或录制文件已变化，请返回后重试")
+        }
+    }
+
+    suspend fun updateMix(mix: ReviewMix) = operationMutex.withLock {
+        if (left.get() || !mutableState.value.canPlayback) return@withLock
+        player.setMix(mix)
+        mutableState.update { it.copy(mix = mix) }
+    }
+
+    suspend fun retryBacking() = operationMutex.withLock {
+        if (left.get() || !mutableState.value.canPlayback) return@withLock
+        draft?.let { player.prepareBacking(it) }
+    }
+
+    fun onHostStopped() {
+        scope.launch {
+            operationMutex.withLock {
+                if (!left.get() && mutableState.value.canPlayback) player.pause()
+            }
         }
     }
 
@@ -183,10 +210,14 @@ class ReviewViewModel(
         if (left.get() || !mutableState.value.canConfirm || !confirmStarted.compareAndSet(false, true)) return@withLock
         mutableState.update { it.copy(busy = true) }
         try {
-            gateway.confirm(draftId)
+            player.pause()
+            kotlinx.coroutines.withContext(dispatcher) { gateway.confirm(draftId) }
             mutableState.update {
                 it.copy(busy = false, canConfirm = false, navigatePendingUploadDraftId = draftId)
             }
+        } catch (error: CancellationException) {
+            confirmStarted.set(false)
+            throw error
         } catch (_: Exception) {
             confirmStarted.set(false)
             mutableState.update {
@@ -202,25 +233,16 @@ class ReviewViewModel(
     suspend fun rerecord() = operationMutex.withLock {
         if (left.get() || draft == null) return@withLock
         leavePlayer()
-        try {
-            val identity = gateway.prepareRerecord(draftId)
-            mutableState.update {
-                it.copy(
-                    busy = false,
-                    navigateRecordingDraftId = identity.draftId,
-                    navigatePreparationSongId = identity.songId,
-                )
-            }
-        } catch (_: Exception) {
-            mutableState.update { it.copy(busy = false, canConfirm = false, errorMessage = "无法安全清理旧录制，请重试") }
-        }
+        // 已录制媒体仍可在本机历史中找回。准备页独立创建下一次草稿和服务端会话。
+        val songId = requireNotNull(draft).songId
+        mutableState.update { it.copy(busy = false, navigatePreparationSongId = songId) }
     }
 
     suspend fun delete() = operationMutex.withLock {
         if (left.get() || draft == null) return@withLock
         leavePlayer()
         try {
-            gateway.delete(draftId)
+            kotlinx.coroutines.withContext(dispatcher) { gateway.delete(draftId) }
             mutableState.update { it.copy(busy = false, navigateBack = true) }
         } catch (_: Exception) {
             mutableState.update { it.copy(busy = false, errorMessage = "删除草稿失败，请重试") }
@@ -237,7 +259,6 @@ class ReviewViewModel(
     fun consumeNavigation() {
         mutableState.update {
             it.copy(
-                navigateRecordingDraftId = null,
                 navigatePreparationSongId = null,
                 navigatePendingUploadDraftId = null,
                 navigateBack = false,
@@ -267,6 +288,7 @@ class ReviewViewModel(
 
     private fun applyPlayerEvent(event: ReviewPlayerEvent) {
         when (event) {
+            is ReviewPlayerEvent.Backing -> mutableState.update { it.copy(backingState = event.state) }
             is ReviewPlayerEvent.Playing -> mutableState.update {
                 it.copy(isPlaying = event.isPlaying, playbackPositionMillis = event.positionMillis.coerceAtLeast(0))
             }

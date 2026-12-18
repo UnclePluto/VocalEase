@@ -12,10 +12,9 @@ import com.vocaease.patient.core.database.AuthenticatedAccountSession
 import com.vocaease.patient.core.database.AccountLeaseListenerRegistration
 import com.vocaease.patient.core.database.VocaEaseDatabase
 import com.vocaease.patient.core.cleanup.DailyDraftCleanupScheduler
-import com.vocaease.patient.core.media.ExoPreviewEngine
 import com.vocaease.patient.core.media.LinearizedReviewPlayer
 import com.vocaease.patient.core.media.Media3ReviewPlayerEngine
-import com.vocaease.patient.core.media.PreviewPlayer
+import com.vocaease.patient.core.media.VerifiedReviewBackingSource
 import com.vocaease.patient.core.media.PreviewSession
 import com.vocaease.patient.core.media.RecordingPlaybackHandoff
 import com.vocaease.patient.core.media.PrivateRecordingTempFiles
@@ -121,6 +120,7 @@ fun interface UploadFactory {
 }
 
 interface AppContainer {
+    val appUpdates: com.vocaease.patient.feature.update.AppUpdateManager? get() = null
     val clock: AppClock
     val monotonicClock: AppMonotonicClock
     val dispatchers: AppDispatchers
@@ -155,6 +155,8 @@ class AndroidAppContainer(
     context: Context,
     dependencies: AndroidAppDependencies = AndroidAppDependencies(),
 ) : AppContainer, AutoCloseable {
+    private val updateManager = lazy { com.vocaease.patient.feature.update.AppUpdateManager(context, dependencies.apiBaseUrl) }
+    override val appUpdates get() = updateManager.value
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val tokenVault = AndroidTokenVault(context)
     private val revocationVault = AndroidRevocationVault(context)
@@ -232,14 +234,19 @@ class AndroidAppContainer(
     }
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override val mediaFactory = object : MediaFactory {
-        override fun createPreviewSession(): PreviewSession = PreviewPlayer(
-            ExoPreviewEngine(context.applicationContext),
-            VocaEasePreviewGrantSource(patientApi),
+        override fun createPreviewSession(): PreviewSession = com.vocaease.patient.core.media.createSongPreviewSession(
+            context.applicationContext,
+            VocaEasePreviewGrantSource(patientApi, dependencies.apiBaseUrl),
         )
 
         @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
         override fun createReviewPlayer(storage: AccountScopedDraftStorage, playerView: PlayerView?): ReviewPlayer =
-            LinearizedReviewPlayer(Media3ReviewPlayerEngine(context.applicationContext, storage, playerView))
+            LinearizedReviewPlayer(
+                Media3ReviewPlayerEngine(
+                    context.applicationContext, storage, playerView,
+                    VerifiedReviewBackingSource(patientApi, dependencies.apiBaseUrl, storage),
+                ),
+            )
     }
     private val uploadCoordinator = UploadCoordinator(
         context = context,
@@ -310,6 +317,7 @@ class AndroidAppContainer(
     }
 
     override fun close() {
+        if (updateManager.isInitialized()) updateManager.value.close()
         applicationScope.cancel()
         patientDatabase.close()
     }

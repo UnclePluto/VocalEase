@@ -61,7 +61,7 @@ echo "[2/7] 无 GMS/Firebase 依赖"
 ./scripts/check_no_gms.sh
 
 echo "[3/7] release 权限精确集合"
-expected_permissions=$'android.permission.ACCESS_NETWORK_STATE\nandroid.permission.CAMERA\nandroid.permission.FOREGROUND_SERVICE\nandroid.permission.FOREGROUND_SERVICE_DATA_SYNC\nandroid.permission.INTERNET\nandroid.permission.POST_NOTIFICATIONS\nandroid.permission.RECORD_AUDIO\nandroid.permission.WAKE_LOCK'
+expected_permissions=$'android.permission.ACCESS_NETWORK_STATE\nandroid.permission.CAMERA\nandroid.permission.FOREGROUND_SERVICE\nandroid.permission.FOREGROUND_SERVICE_DATA_SYNC\nandroid.permission.INTERNET\nandroid.permission.POST_NOTIFICATIONS\nandroid.permission.RECORD_AUDIO\nandroid.permission.REQUEST_INSTALL_PACKAGES\nandroid.permission.WAKE_LOCK'
 actual_permissions="$("$apkanalyzer" manifest permissions "$apk" | rg '^android\.permission\.[A-Z_]+$' | sort -u)"
 if ! diff -u <(printf '%s\n' "$expected_permissions") <(printf '%s\n' "$actual_permissions"); then
   echo "release APK 包含计划外权限或缺少既定权限" >&2

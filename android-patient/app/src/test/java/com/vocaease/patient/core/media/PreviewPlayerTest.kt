@@ -21,6 +21,33 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PreviewPlayerTest {
+    @Test fun extrapolationIsSpeedAwareBoundedAndFrozenDuringPause() {
+        val moving = PlaybackPositionSample(1000, 1_000_000_000, 1.5f)
+        assertEquals(1030L, moving.positionAt(1_020_000_000))
+        assertEquals(1075L, moving.positionAt(1_500_000_000))
+        assertEquals(1000L, moving.positionAt(999_000_000))
+        assertEquals(1000L, moving.copy(speed = 0f).positionAt(2_000_000_000))
+        assertEquals(1010L, moving.copy(durationMillis = 1010).positionAt(1_020_000_000))
+    }
+
+    @Test fun tuningAppliesWithoutSeekAndFailedChangeKeepsWorkingParameters() = runBlocking {
+        val engine = FakePreviewEngine()
+        val player = PreviewPlayer(engine, PreviewGrantSource { PreviewGrant("https://private.invalid/source", Instant.MAX) })
+        try {
+            assertFalse(player.setTuning(PlaybackTuning(2, .8f)))
+            player.prepare(SONG_ID); engine.emit(PreviewEngineEvent.Ready)
+            withTimeout(2000) { while (player.state.value !is PreviewState.Buffered) yield() }
+            engine.position = 4321
+            assertTrue(player.setTuning(PlaybackTuning(2, .8f)))
+            assertEquals(PlaybackTuning(2, .8f), player.tuning.value)
+            assertEquals(4321L, player.currentPositionMillis)
+            assertTrue(engine.seeks.isEmpty())
+            engine.rejectTuning = true
+            assertFalse(player.setTuning(PlaybackTuning(-2, 1.2f)))
+            assertEquals(PlaybackTuning(2, .8f), player.tuning.value)
+        } finally { player.release(); player.awaitReleased() }
+        assertFalse(player.setTuning(PlaybackTuning()))
+    }
     @Test fun `缓冲中的返回确认仍可暂停取消后在缓冲结束继续播放`()=runBlocking {
         val engine=FakePreviewEngine()
         val player=PreviewPlayer(engine,PreviewGrantSource { PreviewGrant("https://private.invalid/source",Instant.MAX) })
@@ -898,6 +925,8 @@ private class QueuePreviewSource(vararg grants: PreviewGrant) : PreviewGrantSour
 }
 
 private class FakePreviewEngine : PreviewEngine {
+    var rejectTuning = false
+    override suspend fun setTuning(value: PlaybackTuning): Boolean = !rejectTuning
     @Volatile
     private var listener: (suspend (PreviewEngineEvent) -> Unit)? = null
     private val listenerHistory = CopyOnWriteArrayList<suspend (PreviewEngineEvent) -> Unit>()

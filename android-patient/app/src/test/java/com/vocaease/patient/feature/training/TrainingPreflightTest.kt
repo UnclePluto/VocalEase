@@ -31,7 +31,10 @@ class TrainingPreflightTest {
     @Test
     fun `存储阈值取512MiB与歌曲估算较大值并防止乘法溢出`() {
         val fiveMinutes = 300L
-        val expected = fiveMinutes * 8L * 1024L * 1024L
+        val expected = 689_400_000L // 视频 6 Mbps 与音频 128 kbps，按三份临时空间估计。
+        val blocked = TrainingPreflight.evaluate(readiness(durationSeconds = fiveMinutes, availableBytes = expected - 1))
+        assertEquals(1L, blocked.storageShortfallBytes)
+        assertEquals(setOf(PreflightBlocker.STORAGE), blocked.blockers)
 
         assertEquals(expected, TrainingPreflight.requiredStorageBytes(fiveMinutes))
         assertEquals(512L * 1024L * 1024L, TrainingPreflight.requiredStorageBytes(1))

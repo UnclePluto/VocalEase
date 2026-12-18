@@ -30,6 +30,7 @@ data class PreflightResult(
     val blockers: Set<PreflightBlocker>,
     val warning: String?,
     val openSettingsRequired: Boolean,
+    val storageShortfallBytes: Long = 0,
 ) {
     val canStart: Boolean = blockers.isEmpty()
 }
@@ -37,19 +38,23 @@ data class PreflightResult(
 object TrainingPreflight {
     private const val MEBIBYTE = 1024L * 1024L
     private const val MIN_STORAGE_BYTES = 512L * MEBIBYTE
-    private const val ESTIMATED_BYTES_PER_SECOND = 8L * MEBIBYTE
+    // HD 视频目标 4 Mbps，按 6 Mbps 留设备编码余量，加 AAC 音频，预留录制、封装和加密三份空间。
+    private const val ESTIMATED_BYTES_PER_SECOND = (6_000_000L + 128_000L) / 8L * 3L
 
     fun evaluate(readiness: DeviceReadiness): PreflightResult {
+        val required = requiredStorageBytes(readiness.durationSeconds)
+        val shortfall = (required - readiness.availableBytes.coerceAtLeast(0L)).coerceAtLeast(0L)
         val blockers = buildSet {
             if (readiness.cameraPermission != PermissionReadiness.GRANTED) add(PreflightBlocker.CAMERA_PERMISSION)
             if (readiness.audioPermission != PermissionReadiness.GRANTED) add(PreflightBlocker.AUDIO_PERMISSION)
-            if (readiness.availableBytes < requiredStorageBytes(readiness.durationSeconds)) add(PreflightBlocker.STORAGE)
+            if (shortfall > 0) add(PreflightBlocker.STORAGE)
             if (!readiness.previewBuffered) add(PreflightBlocker.PREVIEW_BUFFER)
             if (!readiness.online) add(PreflightBlocker.OFFLINE)
             if (!readiness.frontCameraAvailable) add(PreflightBlocker.FRONT_CAMERA)
         }
         return PreflightResult(
             blockers = blockers,
+            storageShortfallBytes = shortfall,
             warning = if (readiness.headphonesConnected) null else "未检测到耳机，使用扬声器可能产生串音",
             openSettingsRequired = readiness.cameraPermission == PermissionReadiness.PERMANENTLY_DENIED ||
                 readiness.audioPermission == PermissionReadiness.PERMANENTLY_DENIED,

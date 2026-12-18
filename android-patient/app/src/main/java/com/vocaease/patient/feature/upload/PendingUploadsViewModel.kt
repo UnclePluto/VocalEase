@@ -7,6 +7,7 @@ import com.vocaease.patient.core.database.AccountScopedDraftStorage
 import com.vocaease.patient.core.database.UploadJobEntity
 import com.vocaease.patient.core.database.UploadPipelineStage
 import com.vocaease.patient.core.database.UploadPipelineTransitionPolicy
+import com.vocaease.patient.feature.history.HistoryLocalRecord
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -27,8 +28,20 @@ class PendingUploadsViewModel(
     init {
         viewModelScope.launch(dispatcher) {
             try {
+                // 同一任务的曲名和录制时长在入队时已固定，进度变化时只更新状态。
+                var activeIds = emptySet<String>()
+                var metadata = emptyMap<String, HistoryLocalRecord>()
                 storage.observeUploadJobs().map { jobs ->
-                    jobs.map { job -> job.toItem(storage.findPreparationDraft(job.draftId)?.songTitle ?: "演唱记录") }
+                    val ids = jobs.mapTo(mutableSetOf()) { it.draftId }
+                    if (activeIds != ids) {
+                        metadata = if (ids.isEmpty()) emptyMap() else storage.loadPendingHistoryRecords()
+                            .filter { it.draftId in ids }.associateBy { it.draftId }
+                        activeIds = ids
+                    }
+                    jobs.map { job ->
+                        val info = metadata[job.draftId]
+                        job.toItem(info?.songTitle ?: "演唱记录", info?.durationSeconds)
+                    }
                 }.collect { items -> mutableState.value = PendingUploadsUiState(items = items) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -67,7 +80,7 @@ class PendingUploadsViewModel(
     }
 }
 
-internal fun UploadJobEntity.toItem(title: String): PendingUploadItem {
+internal fun UploadJobEntity.toItem(title: String, durationSeconds: Int? = null): PendingUploadItem {
     val status = when (pipelineStage) {
         UploadPipelineStage.PAUSED -> "已暂停"
         UploadPipelineStage.WAITING_NETWORK -> lastSafeError ?: "等待网络"
@@ -83,6 +96,7 @@ internal fun UploadJobEntity.toItem(title: String): PendingUploadItem {
     return PendingUploadItem(
         draftId = draftId,
         songTitle = title,
+        durationSeconds = durationSeconds?.takeIf { it > 0 },
         statusText = status,
         progressPercent = progressPercent,
         canPause = pipelineStage != UploadPipelineStage.FAILED &&

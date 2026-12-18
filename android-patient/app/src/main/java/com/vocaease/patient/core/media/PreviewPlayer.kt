@@ -38,6 +38,8 @@ data class PreviewGrant(
 
 fun interface PreviewGrantSource {
     suspend fun fetch(songId: String): PreviewGrant
+    suspend fun prepareTracks(songId: String) = Unit
+    suspend fun rememberBinding(sessionId: String, binding: com.vocaease.patient.core.network.dto.PlaybackBindingDto) = Unit
     suspend fun fetch(songId: String, mode: SongPlaybackMode, sessionId: String?): PreviewGrant = fetch(songId)
 }
 
@@ -61,21 +63,27 @@ sealed interface PreviewEngineEvent {
 }
 
 interface PreviewEngine {
+    fun setVolume(volume: Float) = Unit
+    suspend fun setTuning(value: PlaybackTuning): Boolean = false
     val currentPositionMillis: Long
     fun setListener(listener: suspend (PreviewEngineEvent) -> Unit)
     fun load(url: String)
     fun seekTo(positionMillis: Long)
     fun play()
     fun pause()
+    suspend fun pauseAndAwait() { pause() }
     suspend fun releaseAndAwait()
 }
 
 interface PreviewSession {
+    val tuning: StateFlow<PlaybackTuning> get() = MutableStateFlow(PlaybackTuning())
+    suspend fun setTuning(value: PlaybackTuning): Boolean = false
     val playbackBinding: com.vocaease.patient.core.network.dto.PlaybackBindingDto? get() = null
     val state: StateFlow<PreviewState>
     val activeMode: StateFlow<SongPlaybackMode> get() = MutableStateFlow(SongPlaybackMode.ORIGINAL)
     suspend fun switchMode(mode: SongPlaybackMode): Boolean = true
     suspend fun bindSession(sessionId: String): Boolean = true
+    suspend fun rememberBinding(sessionId: String, binding: com.vocaease.patient.core.network.dto.PlaybackBindingDto) = Unit
     val currentPositionMillis: Long get() = 0
     suspend fun prepare(songId: String)
     suspend fun play(): Boolean
@@ -104,6 +112,13 @@ class PreviewPlayer internal constructor(
     private val grantSource: PreviewGrantSource,
     private val admissionProbe: PreviewAdmissionProbe = PreviewAdmissionProbe {},
 ) : PreviewSession {
+    private val mutableTuning = MutableStateFlow(PlaybackTuning())
+    override val tuning = mutableTuning.asStateFlow()
+    override suspend fun setTuning(value: PlaybackTuning): Boolean {
+        val completion = CompletableDeferred<Boolean>()
+        if (!submit(PreviewCommand.Tune(value, completion))) return false
+        return completion.await()
+    }
     private val commands = Channel<PreviewCommand>(Channel.UNLIMITED)
     private val ownedJob = SupervisorJob()
     private val actorScope = CoroutineScope(ownedJob + Dispatchers.Default)
@@ -124,7 +139,7 @@ class PreviewPlayer internal constructor(
     private var acceptingCommands = true
     private var generation = 0L
     private var songId: String? = null
-    private var currentGrant: PreviewGrant? = null
+    @Volatile private var currentGrant: PreviewGrant? = null
     private var refreshUsed = false
     private var resumeAfterReady = false
     private var pausedDuringBuffering = false
@@ -215,6 +230,14 @@ class PreviewPlayer internal constructor(
                     is PreviewCommand.Play -> applyPlay(command)
                     is PreviewCommand.Pause -> applyPause(command)
                     is PreviewCommand.RewindToStart -> applyRewindToStart(command)
+                    is PreviewCommand.Tune -> {
+                        val applied = if (!mediaLoaded || pendingSwitch != null) false else try {
+                            engine.setTuning(command.value)
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { false }
+                        if (applied) mutableTuning.value = command.value
+                        command.completion.complete(applied)
+                    }
                     is PreviewCommand.CancelPreparation -> {
                         admissionProbe.afterAdmission(PreviewAdmissionPoint.CANCEL_APPLICATION)
                         applyPreparationCancellation(command)
@@ -275,6 +298,10 @@ class PreviewPlayer internal constructor(
     private fun beginActivePreparation(command: PreviewCommand.Prepare) {
         pendingSwitch?.complete(false); pendingSwitch = null; switchBackup = null
         activePreparationToken = command.token
+        // 重新进入歌曲试听不能继续复用上一次录制的会话授权。
+        boundSessionId = null
+        playbackBinding = null
+        requestedMode = SongPlaybackMode.ORIGINAL
         pendingPreparation = command.completion
         generation += 1
         songId = command.songId
@@ -411,7 +438,7 @@ class PreviewPlayer internal constructor(
             command.completion.complete(false)
             return
         }
-        engine.pause()
+        engine.pauseAndAwait()
         resumeAfterReady = false
         pausedDuringBuffering = state is PreviewState.Buffering
         if (state !is PreviewState.Buffering) mutableState.value = PreviewState.Buffered
@@ -515,6 +542,7 @@ class PreviewPlayer internal constructor(
 }
 
 private sealed interface PreviewCommand {
+    data class Tune(val value: PlaybackTuning, val completion: CompletableDeferred<Boolean>) : PreviewCommand
     data class Switch(val mode: SongPlaybackMode, val sessionId: String?, val reset: Boolean, val completion: CompletableDeferred<Boolean>) : PreviewCommand
     data class Prepare(
         val songId: String,
@@ -576,12 +604,36 @@ private class PreparationToken {
 private fun Throwable.isRecoverablePreviewFailure(): Boolean =
     this is IOException || this is HttpException || this is SerializationException || this is NetworkContractException
 
+/** 位置和观测时间成对发布。只在正常播放时按速度插值，主线程阻塞时最多推算一个采样周期。 */
+internal data class PlaybackPositionSample(
+    val positionMillis: Long,
+    val observedNanos: Long = System.nanoTime(),
+    val speed: Float = 0f,
+    val durationMillis: Long = -1,
+) {
+    fun positionAt(nowNanos: Long): Long {
+        if (speed <= 0f) return positionMillis
+        val elapsedMs = ((nowNanos - observedNanos) / 1_000_000L).coerceIn(0, POSITION_SAMPLE_INTERVAL_MS)
+        val estimate = positionMillis + (elapsedMs * speed).toLong()
+        return if (durationMillis >= 0) estimate.coerceAtMost(durationMillis) else estimate
+    }
+}
+
+private const val POSITION_SAMPLE_INTERVAL_MS = 50L
+
 class ExoPreviewEngine(context: Context) : PreviewEngine {
     private val engineJob = SupervisorJob()
     private val scope = CoroutineScope(engineJob + Dispatchers.Main.immediate)
     private val player = ExoPlayer.Builder(context.applicationContext).build()
     @Volatile
-    private var positionSnapshotMillis = 0L
+    private var position = PlaybackPositionSample(0)
+    private fun capturePosition(playing: Boolean = player.isPlaying) {
+        position = PlaybackPositionSample(
+            positionMillis = player.currentPosition.coerceAtLeast(0),
+            speed = if (playing) player.playbackParameters.speed else 0f,
+            durationMillis = player.duration,
+        )
+    }
     private var positionTicker: Job? = null
     @Volatile
     private var listener: (suspend (PreviewEngineEvent) -> Unit)? = null
@@ -589,7 +641,7 @@ class ExoPreviewEngine(context: Context) : PreviewEngine {
     init {
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                positionSnapshotMillis = player.currentPosition.coerceAtLeast(0)
+                capturePosition()
                 val event = when (playbackState) {
                     Player.STATE_BUFFERING -> PreviewEngineEvent.Buffering
                     Player.STATE_READY -> PreviewEngineEvent.Ready
@@ -600,7 +652,7 @@ class ExoPreviewEngine(context: Context) : PreviewEngine {
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                positionSnapshotMillis = player.currentPosition.coerceAtLeast(0)
+                capturePosition(false)
                 val status = generateSequence(error.cause) { it.cause }
                     .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
                     .firstOrNull()
@@ -609,12 +661,12 @@ class ExoPreviewEngine(context: Context) : PreviewEngine {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                positionSnapshotMillis = player.currentPosition.coerceAtLeast(0)
+                capturePosition()
                 positionTicker?.cancel()
                 positionTicker = if (isPlaying) scope.launch {
                     while (player.isPlaying) {
-                        positionSnapshotMillis = player.currentPosition.coerceAtLeast(0)
-                        delay(POSITION_SNAPSHOT_INTERVAL_MILLIS)
+                        capturePosition()
+                        delay(POSITION_SAMPLE_INTERVAL_MS)
                     }
                 } else null
                 dispatch(PreviewEngineEvent.PlayingChanged(isPlaying))
@@ -627,10 +679,22 @@ class ExoPreviewEngine(context: Context) : PreviewEngine {
     }
 
     override val currentPositionMillis: Long
-        get() = positionSnapshotMillis
+        get() = position.positionAt(System.nanoTime())
+
+    override fun setVolume(volume: Float) {
+        scope.launch { player.volume = volume.coerceIn(0f, 1f) }
+    }
+
+    override suspend fun setTuning(value: PlaybackTuning): Boolean = withContext(Dispatchers.Main.immediate) {
+        if (!player.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH)) return@withContext false
+        val parameters = androidx.media3.common.PlaybackParameters(value.speed, value.pitchFactor)
+        player.playbackParameters = parameters
+        if (player.isPlaying) capturePosition()
+        player.playbackParameters == parameters
+    }
 
     override fun load(url: String) {
-        positionSnapshotMillis = 0
+        position = PlaybackPositionSample(0)
         scope.launch {
             player.setMediaItem(MediaItem.fromUri(url))
             player.prepare()
@@ -638,7 +702,7 @@ class ExoPreviewEngine(context: Context) : PreviewEngine {
     }
 
     override fun seekTo(positionMillis: Long) {
-        positionSnapshotMillis = positionMillis.coerceAtLeast(0)
+        position = PlaybackPositionSample(positionMillis.coerceAtLeast(0))
         scope.launch { player.seekTo(positionMillis) }
     }
 
@@ -648,6 +712,12 @@ class ExoPreviewEngine(context: Context) : PreviewEngine {
 
     override fun pause() {
         scope.launch { player.pause() }
+    }
+
+    override suspend fun pauseAndAwait() = withContext(Dispatchers.Main.immediate) {
+        player.pause()
+        positionTicker?.cancel()
+        capturePosition(false)
     }
 
     override suspend fun releaseAndAwait() {
@@ -662,9 +732,5 @@ class ExoPreviewEngine(context: Context) : PreviewEngine {
     private fun dispatch(event: PreviewEngineEvent) {
         val callback = listener ?: return
         scope.launch { callback(event) }
-    }
-
-    private companion object {
-        const val POSITION_SNAPSHOT_INTERVAL_MILLIS = 50L
     }
 }

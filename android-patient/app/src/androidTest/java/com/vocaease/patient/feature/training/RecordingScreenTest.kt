@@ -101,8 +101,29 @@ class RecordingScreenTest {
         composeRule.onNodeWithText("第一句真实歌词").assertIsDisplayed()
         composeRule.runOnIdle { position.longValue = 3000 }
         composeRule.onNodeWithText("第二句真实歌词").assertIsDisplayed()
-        composeRule.onNodeWithText("第一句真实歌词").assertDoesNotExist()
+        composeRule.onNodeWithText("第一句真实歌词").assertIsDisplayed()
+        composeRule.onNodeWithTag("current-lyric").assertIsDisplayed()
         composeRule.onNodeWithText("歌词暂未提供").assertDoesNotExist()
+    }
+
+    @Test
+    fun 暂停后可继续保存或确认重录() {
+        var resumed = 0
+        var saved = 0
+        var restarted = 0
+        composeRule.setContent {
+            RecordingScreen(
+                state = RecordingUiState(songTitle = "成都", recordingState = RecordingState.Paused(RecordingState.Recording(1, 0), 2)),
+                preview = {}, onStop = { saved++ }, onClose = {},
+                onPauseToggle = { resumed++ }, onRequestRestart = { restarted++ },
+            )
+        }
+        composeRule.onNodeWithText("继续演唱").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("保存已录部分").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("重新录制").assertIsDisplayed().performClick()
+        assertEquals(1, resumed)
+        assertEquals(1, saved)
+        assertEquals(1, restarted)
     }
 
     @Test
@@ -145,6 +166,33 @@ class RecordingScreenTest {
             .assertWidthIsAtLeast(48.dp)
             .assertHeightIsAtLeast(48.dp)
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+    }
+
+    @Test
+    fun 录制时切轨或调音期间仍可保存且错误可见() {
+        var saved = 0
+        val state = androidx.compose.runtime.mutableStateOf(
+            RecordingUiState(recordingState = RecordingState.Recording(1L, 0L), switchingMode = true, errorMessage = "切换失败，已保留伴奏"),
+        )
+        composeRule.setContent { RecordingScreen(state.value, {}, { saved++ }, {}) }
+        composeRule.onNodeWithText("切换失败，已保留伴奏").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("结束录制").performClick()
+        composeRule.runOnIdle { state.value = state.value.copy(switchingMode = false, tuningBusy = true) }
+        composeRule.onNodeWithContentDescription("结束录制").performClick()
+        composeRule.runOnIdle { assertEquals(2, saved) }
+    }
+
+    @Test
+    fun 调音默认收起且展开后结束按钮仍可用() {
+        var saved = false
+        composeRule.setContent {
+            RecordingScreen(RecordingUiState(recordingState = RecordingState.Recording(1, 0)), {}, { saved = true }, {})
+        }
+        composeRule.onNodeWithTag("pitch-up").assertDoesNotExist()
+        composeRule.onNodeWithTag("recording-tuning").assertHeightIsAtLeast(48.dp).performClick()
+        composeRule.onNodeWithTag("pitch-up").assertHeightIsAtLeast(48.dp).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("结束录制").performClick()
+        composeRule.runOnIdle { assertEquals(true, saved) }
     }
 
     @Test

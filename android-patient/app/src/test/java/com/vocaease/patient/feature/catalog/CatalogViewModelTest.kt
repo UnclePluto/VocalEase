@@ -27,6 +27,29 @@ import org.junit.Test
 
 class CatalogViewModelTest {
     @Test
+    fun `档案加载尚未完成时已可展示曲库但需待档案确认后开唱`() = runBlocking {
+        val user = CompletableDeferred<PatientProfile>()
+        val songs = FakeSongRemote(mutableMapOf(1 to songPage(1, 1, song("独立加载"))))
+        val viewModel = viewModel(PatientRemoteDataSource { user.await() }, songs)
+        val refresh = launch { viewModel.refresh() }
+        kotlinx.coroutines.yield()
+        assertEquals("独立加载", viewModel.state.value.songs.single().title)
+        assertFalse(viewModel.state.value.canStartTraining)
+        user.complete(profile())
+        refresh.join()
+        assertTrue(viewModel.state.value.canStartTraining)
+    }
+
+    @Test
+    fun `已有档案时进入首页仍能启动曲库加载`() = runBlocking {
+        val songs = FakeSongRemote(mutableMapOf(1 to songPage(1, 1, song("主页曲目"))))
+        val viewModel = viewModel(FakePatientRemote(profile()), songs)
+        viewModel.retryPatient()
+        viewModel.start()
+        assertEquals("主页曲目", viewModel.state.value.songs.single().title)
+    }
+
+    @Test
     fun `刷新使用服务端治疗进度和终身汇总`() = runBlocking {
         val patientRemote = FakePatientRemote(profile(progressPercent = "33.33"))
         val songsRemote = FakeSongRemote(pages = mutableMapOf(1 to songPage(32, 1, song("小幸运"))))

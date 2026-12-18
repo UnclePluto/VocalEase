@@ -9,6 +9,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 enum class HistoryStatus {
+    LOCAL_DRAFT,
+    INTERRUPTED,
+    UNSUBMITTED,
     WAITING_NETWORK,
     QUEUED,
     UPLOADING,
@@ -33,6 +36,7 @@ data class HistoryLocalRecord(
     val durationSeconds: Int?,
     val status: HistoryStatus,
     val updatedAtEpochMillis: Long,
+    val expiresAtEpochMillis: Long? = null,
 )
 
 data class HistoryRemoteRecord(
@@ -44,6 +48,7 @@ data class HistoryRemoteRecord(
     val score: Double?,
     val analysisGeneration: Int,
     val updatedAtEpochMillis: Long,
+    val isMock: Boolean = false,
 )
 
 data class HistoryPage(
@@ -67,6 +72,8 @@ data class HistoryItem(
     val score: String?,
     val analysisGeneration: Int,
     val updatedAtEpochMillis: Long,
+    val isMock: Boolean = false,
+    val expiresAtEpochMillis: Long? = null,
 )
 
 data class HistoryState(
@@ -210,7 +217,7 @@ internal fun mergeHistory(
         when {
             server != null && server.status.isTerminal() -> server.toItem()
             device != null -> device.toItem(server)
-            server != null -> server.toItem()
+            server != null && server.status != HistoryStatus.UNSUBMITTED -> server.toItem()
             else -> null
         }
     }.sortedWith(compareByDescending<HistoryItem> { it.updatedAtEpochMillis }.thenBy { it.sessionId })
@@ -239,7 +246,8 @@ private fun HistoryRemoteRecord.toItem() = HistoryItem(
     artist = artist,
     durationSeconds = durationSeconds,
     status = status,
-    score = if (status == HistoryStatus.COMPLETED) ResultMapper.overallScore(score) else null,
+    isMock = isMock,
+    score = if (!isMock && status == HistoryStatus.COMPLETED) ResultMapper.overallScore(score) else null,
     analysisGeneration = analysisGeneration.coerceAtLeast(0),
     updatedAtEpochMillis = updatedAtEpochMillis.coerceAtLeast(0),
 )
@@ -249,7 +257,8 @@ private fun HistoryLocalRecord.toItem(server: HistoryRemoteRecord?) = HistoryIte
     draftId = draftId,
     songTitle = server?.songTitle ?: songTitle,
     artist = server?.artist ?: artist,
-    durationSeconds = durationSeconds ?: server?.durationSeconds,
+    durationSeconds = durationSeconds,
+    expiresAtEpochMillis = expiresAtEpochMillis,
     status = status,
     score = null,
     analysisGeneration = server?.analysisGeneration?.coerceAtLeast(0) ?: 0,

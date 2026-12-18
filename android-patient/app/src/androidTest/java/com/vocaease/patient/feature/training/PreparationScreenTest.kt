@@ -24,6 +24,7 @@ import com.vocaease.patient.core.media.PreviewState
 import com.vocaease.patient.ui.theme.VocaEaseTheme
 import java.util.UUID
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -47,6 +48,25 @@ class PreparationScreenTest {
     }
 
     @Test
+    fun 试听时首屏第五行完整显示并随播放位置换句() {
+        val position = androidx.compose.runtime.mutableLongStateOf(0)
+        val lyrics = LyricsState.Ready((1..8).map {
+            com.vocaease.patient.core.network.dto.LyricLineDto(it * 1000L, "歌词第${it}行")
+        })
+        composeRule.setContent {
+            VocaEaseTheme {
+                PreparationLyrics(lyrics, {}, position.longValue)
+            }
+        }
+        val panel = composeRule.onNodeWithTag("preview-lyrics").fetchSemanticsNode().boundsInRoot
+        val fifth = composeRule.onNodeWithText("歌词第5行").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("第五行应与底边有留白", fifth.bottom < panel.bottom)
+        composeRule.runOnIdle { position.longValue = 7000L }
+        composeRule.onNodeWithTag("preview-current-lyric").assertIsDisplayed()
+        composeRule.onNodeWithText("歌词第7行").assertIsDisplayed()
+    }
+
+    @Test
     fun 小屏大字体时开始始终可见且权限说明可以滚动到达() {
         var starts = 0
         composeRule.setContent {
@@ -63,7 +83,7 @@ class PreparationScreenTest {
         }
         composeRule.onNodeWithTag("start-singing").assertIsDisplayed().performClick()
         composeRule.runOnIdle { assertEquals(1, starts) }
-        composeRule.onNodeWithText("摄像头与麦克风已就绪").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("相机与麦克风已授权").assertIsDisplayed()
         composeRule.onNodeWithTag("start-singing").assertIsDisplayed()
     }
 
@@ -99,11 +119,11 @@ class PreparationScreenTest {
         listOf(
             "演唱准备", "小幸运", "田馥甄  ·  4:25", "歌词暂未提供", "开始前请确认",
             "露出嘴部、下颌和颈部", "将手机放稳，让鼻子以下到颈部出现在引导框中。",
-            "建议连接带麦耳机", "推荐使用带 Mic 的有线或蓝牙耳机，收音更清晰。",
-            "摄像头与麦克风已就绪", "开始演唱",
+            "建议连接耳机", "建议优先使用有线耳机，减少伴奏串音和延迟。",
+            "相机与麦克风已授权", "用伴奏开唱",
         ).forEach {
             val node = composeRule.onNodeWithText(it)
-            if (it != "演唱准备" && it != "开始演唱") node.performScrollTo()
+            if (it !in setOf("演唱准备", "用伴奏开唱", "相机与麦克风已授权")) node.performScrollTo()
             node.assertIsDisplayed()
         }
         composeRule.onNodeWithText("我听见雨滴落在青青草地").assertDoesNotExist()
@@ -135,7 +155,7 @@ class PreparationScreenTest {
         }
 
         composeRule.onNodeWithTag("start-singing").assertIsNotEnabled()
-        composeRule.onNodeWithText("前往系统设置").performScrollTo().performClick()
+        composeRule.onNodeWithText("前往系统设置").performClick()
         composeRule.runOnIdle { assertEquals(1, openSettings) }
     }
 
@@ -182,13 +202,47 @@ class PreparationScreenTest {
             }
         }
 
-        composeRule.onNodeWithText("试听加载失败，请重试").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("试听加载失败，请重试").assertIsDisplayed()
         composeRule.onNodeWithText("歌曲正在缓冲").assertDoesNotExist()
         composeRule.onNodeWithText("重新试听").performScrollTo().performClick()
         composeRule.runOnIdle {
             assertEquals(0, previewToggle)
             assertEquals(1, previewRetry)
         }
+    }
+
+    @Test
+    fun 试听结束可重播并可直接用伴奏开唱() {
+        var replays = 0
+        composeRule.setContent {
+            VocaEaseTheme {
+                PreparationScreen(
+                    state = state().copy(previewState = PreviewState.Ended),
+                    onBack = {}, onStart = {}, onRequestPermissions = {}, onOpenSettings = {}, onRetry = {},
+                    onPreviewToggle = { replays++ },
+                )
+            }
+        }
+        composeRule.onNodeWithText("再听一遍").performClick()
+        composeRule.runOnIdle { assertEquals(1, replays) }
+        composeRule.onNodeWithTag("start-singing").assertIsEnabled()
+        composeRule.onNodeWithTag("pitch-down").assertDoesNotExist()
+        composeRule.onNodeWithTag("preview-tuning").performClick()
+        composeRule.onNodeWithTag("pitch-down").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun 存储不足时展示向上取整后的空间缺口() {
+        composeRule.setContent {
+            VocaEaseTheme {
+                PreparationScreen(
+                    state = state().copy(preflight = PreflightResult(setOf(PreflightBlocker.STORAGE), null, false, 1_048_577)),
+                    onBack = {}, onStart = {}, onRequestPermissions = {}, onOpenSettings = {}, onRetry = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("存储空间不足，预计还需释放 2 MiB").assertIsDisplayed()
+        composeRule.onNodeWithTag("start-singing").assertIsNotEnabled()
     }
 
     @Test

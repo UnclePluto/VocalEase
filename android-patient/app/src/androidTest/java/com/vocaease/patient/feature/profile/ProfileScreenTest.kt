@@ -48,7 +48,7 @@ class ProfileScreenTest {
             }
         }
 
-        composeRule.onNodeWithText("早上好，Voca").assertIsDisplayed()
+        composeRule.onNodeWithText("你好，Voca").assertIsDisplayed()
         composeRule.onNodeWithText("28").assertIsDisplayed()
         composeRule.onNodeWithText("2.4").assertIsDisplayed()
         composeRule.onNodeWithText("演唱历史").assertIsDisplayed()
@@ -77,7 +77,7 @@ class ProfileScreenTest {
             }
         }
 
-        composeRule.onNodeWithText("早上好，患者").assertDoesNotExist()
+        composeRule.onNodeWithText("你好，患者").assertDoesNotExist()
         composeRule.onNodeWithText("患者信息加载失败，请重试").assertIsDisplayed()
         composeRule.onNodeWithText("重试")
             .assertHeightIsAtLeast(48.dp)

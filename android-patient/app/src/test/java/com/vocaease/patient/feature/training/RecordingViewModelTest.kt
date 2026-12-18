@@ -19,6 +19,143 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RecordingViewModelTest {
+    @org.junit.Test fun `相机出画才倒数且离开打断后不启动录制`() = runBlocking {
+        val capture = FakeRecordingSession()
+        val ticks = mutableListOf<Int>()
+        var ready = false
+        val model = RecordingViewModel(
+            "draft-1", capture, FakeRecordingDraftGateway(),
+            countdownTick = { ticks += it; if (it == 2) capture.interrupt(RecordingInterruption.CAMERA) },
+            cameraStreaming = { ready }, dispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+        )
+        val start = async { model.start() }
+        kotlinx.coroutines.yield()
+        assertTrue(ticks.isEmpty())
+        ready = true
+        withTimeout(1500) { start.await() }
+        assertEquals(listOf(3, 2), ticks)
+        assertEquals(0, capture.startCount)
+        assertTrue(model.state.value.recordingState is RecordingState.Interrupted)
+    }
+
+    @Test fun stopCancelsPendingSwitchAndNeverWaitsForItsNetworkTimeout() = runBlocking {
+        val coordinator = FakeRecordingSession()
+        val model = RecordingViewModel("draft", coordinator, FakeRecordingDraftGateway(), {}, kotlinx.coroutines.Dispatchers.Unconfined)
+        model.start()
+        coordinator.emit(RecordingState.Recording(1L, 0L))
+        coordinator.holdSwitch = true
+        val operation = async { model.switchMode(com.vocaease.patient.core.media.SongPlaybackMode.ORIGINAL) }
+        withTimeout(1000) { model.state.first { it.switchingMode } }
+        withTimeout(1000) { model.stop(); operation.await() }
+        assertEquals(1, coordinator.stopCount)
+        assertFalse(model.state.value.switchingMode)
+        assertNull(model.state.value.errorMessage)
+        model.disposeRoute()
+    }
+
+    @Test fun pauseCancelsPendingSwitchWithoutShowingUnavailableOrLeavingAStaleWarning() = runBlocking {
+        val coordinator = FakeRecordingSession()
+        val model = RecordingViewModel("draft", coordinator, FakeRecordingDraftGateway(), {}, kotlinx.coroutines.Dispatchers.Unconfined)
+        model.start()
+        coordinator.emit(RecordingState.Recording(1L, 0L))
+        val mode = com.vocaease.patient.core.media.SongPlaybackMode.ORIGINAL
+        model.switchMode(mode)
+        assertTrue(model.state.value.errorMessage?.contains("音轨暂时不可用") == true)
+        coordinator.holdSwitch = true
+        val operation = async { model.switchMode(mode) }
+        withTimeout(1000) { model.state.first { it.switchingMode } }
+        withTimeout(1000) { model.togglePause(); operation.await() }
+        assertEquals(1, coordinator.pauseCount)
+        assertFalse(model.state.value.switchingMode)
+        assertNull(model.state.value.errorMessage)
+        model.disposeRoute()
+    }
+
+    @Test fun `演唱和暂停均可调节失败时保留设置结束后禁止调整`() = runBlocking {
+        val coordinator = FakeRecordingSession()
+        val model = RecordingViewModel("draft", coordinator, FakeRecordingDraftGateway(), {}, kotlinx.coroutines.Dispatchers.Unconfined)
+        model.start(); coordinator.emit(RecordingState.Recording(1L, 0L))
+        val tuning = com.vocaease.patient.core.media.PlaybackTuning(2, .8f)
+        model.setTuning(tuning)
+        assertEquals(tuning, model.state.value.tuning)
+        model.togglePause()
+        model.setTuning(tuning.copy(semitones = -2))
+        assertEquals(-2, model.state.value.tuning.semitones)
+        coordinator.rejectTuning = true
+        model.setTuning(tuning)
+        assertEquals(-2, model.state.value.tuning.semitones)
+        assertTrue(model.state.value.errorMessage?.contains("保留") == true)
+        coordinator.emit(RecordingState.Finalizing)
+        coordinator.rejectTuning = false
+        model.setTuning(tuning)
+        assertEquals(-2, model.state.value.tuning.semitones)
+        model.disposeRoute()
+    }
+    @Test fun `主动暂停可继续或保存已录部分且不会丢弃草稿`() = runBlocking {
+        val coordinator = FakeRecordingSession()
+        val gateway = FakeRecordingDraftGateway()
+        val model = RecordingViewModel("draft", coordinator, gateway, {}, kotlinx.coroutines.Dispatchers.Unconfined)
+        model.start()
+        coordinator.emit(RecordingState.Recording(1L, 0L))
+        model.togglePause()
+        assertTrue(model.state.value.recordingState is RecordingState.Paused)
+        model.togglePause()
+        assertTrue(model.state.value.recordingState is RecordingState.Recording)
+        model.togglePause()
+        model.stop()
+        assertEquals(1, coordinator.stopCount)
+        assertEquals(0, gateway.discardCount)
+        coordinator.emit(RecordingState.Reviewable(1000))
+        assertEquals("draft", model.state.value.navigateReviewDraftId)
+        model.disposeRoute()
+    }
+
+    @Test fun `暂停后取消返回仍保持休息状态`() = runBlocking {
+        val coordinator = FakeRecordingSession()
+        val model = RecordingViewModel("draft", coordinator, FakeRecordingDraftGateway(), {}, kotlinx.coroutines.Dispatchers.Unconfined)
+        model.start()
+        coordinator.emit(RecordingState.Recording(1L, 0L))
+        model.togglePause()
+        model.requestExit()
+        model.cancelExit()
+        assertTrue(model.state.value.recordingState is RecordingState.Paused)
+        assertEquals(0, coordinator.resumeCount)
+        model.leave()
+    }
+
+    @Test fun `重录先暂停取消保留已录部分确认后只丢弃一次`() = runBlocking {
+        val coordinator = FakeRecordingSession()
+        val gateway = FakeRecordingDraftGateway()
+        val model = RecordingViewModel("draft", coordinator, gateway, {}, kotlinx.coroutines.Dispatchers.Unconfined)
+        model.start()
+        coordinator.emit(RecordingState.Recording(1L, 0L))
+        model.requestRestart()
+        assertTrue(model.state.value.showRestartConfirmation)
+        assertTrue(model.state.value.recordingState is RecordingState.Paused)
+        assertEquals(0, gateway.discardCount)
+        model.cancelRestart()
+        assertFalse(model.state.value.showRestartConfirmation)
+        assertTrue(model.state.value.recordingState is RecordingState.Paused)
+        model.requestRestart()
+        assertTrue(model.confirmRestart())
+        assertFalse(model.confirmRestart())
+        assertEquals(1, gateway.discardCount)
+        assertEquals(1, coordinator.closeCount)
+    }
+
+    @Test fun `重录确认期间系统中断保存不得抢先导航取消重录后才进入回看`() = runBlocking {
+        val coordinator = FakeRecordingSession()
+        val model = RecordingViewModel("draft", coordinator, FakeRecordingDraftGateway(), {}, kotlinx.coroutines.Dispatchers.Unconfined)
+        model.start()
+        coordinator.emit(RecordingState.Recording(1L, 0L))
+        model.requestRestart()
+        coordinator.emit(RecordingState.Reviewable(1000))
+        assertNull(model.state.value.navigateReviewDraftId)
+        model.cancelRestart()
+        assertEquals("draft", model.state.value.navigateReviewDraftId)
+        model.disposeRoute()
+    }
+
     @Test
     fun `返回先暂停二次确认取消继续确认丢弃且重复确认不重复导航`() = runBlocking {
         val coordinator = FakeRecordingSession()
@@ -268,6 +405,18 @@ class RecordingViewModelTest {
 }
 
 private class FakeRecordingSession : RecordingCoordinator {
+    override val tuning = MutableStateFlow(com.vocaease.patient.core.media.PlaybackTuning())
+    var holdSwitch = false
+    override suspend fun switchMode(mode: com.vocaease.patient.core.media.SongPlaybackMode): Boolean {
+        if (holdSwitch) kotlinx.coroutines.awaitCancellation()
+        return false
+    }
+    var rejectTuning = false
+    override suspend fun setTuning(value: com.vocaease.patient.core.media.PlaybackTuning): Boolean {
+        if (rejectTuning) return false
+        tuning.value = value
+        return true
+    }
     var pauseCount = 0
     var resumeCount = 0
     override suspend fun pause(): Boolean {
@@ -300,7 +449,8 @@ private class FakeRecordingSession : RecordingCoordinator {
             return 1_000L
         }
     override suspend fun takeOver(draftId: String) = Unit
-    override suspend fun onCountdownFinished() = Unit
+    var startCount = 0
+    override suspend fun onCountdownFinished() { startCount++ }
     override suspend fun stop() { stopCount += 1 }
     override suspend fun onPlaybackEnded() = Unit
     override suspend fun interrupt(reason: RecordingInterruption) { interruptions += reason; mutable.value = RecordingState.Interrupted(reason) }

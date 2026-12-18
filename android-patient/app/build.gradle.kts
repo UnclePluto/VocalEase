@@ -11,9 +11,15 @@ plugins {
 
 fun String.asBuildConfigString(): String = "\"${replace("\\", "\\\\").replace("\"", "\\\"")}\""
 
+val productionApiBaseUrl = "https://vocaease-api.whestsun.com/"
+val debugApiBaseUrl = if (providers.gradleProperty("vocaeaseUseLocalApi").orNull == "true") {
+    "http://10.0.2.2:8000/"
+} else {
+    productionApiBaseUrl
+}
 val releaseApiBaseUrlProvider = providers.gradleProperty("vocaeaseApiBaseUrl")
     .orElse(providers.environmentVariable("VOCAEASE_API_BASE_URL"))
-    .orElse("")
+    .orElse(productionApiBaseUrl)
 val releaseApiBaseUrl = releaseApiBaseUrlProvider.get()
 
 android {
@@ -24,17 +30,26 @@ android {
         applicationId = "com.vocaease.patient"
         minSdk = 29
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.0.4"
+        versionCode = providers.gradleProperty("vocaeaseVersionCode").orElse("7").get().toInt()
+        versionName = providers.gradleProperty("vocaeaseVersionName").orElse("1.1.1").get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("int", "MIN_SUPPORTED_API", "29")
     }
 
     buildTypes {
         debug {
-            buildConfigField("String", "API_BASE_URL", "http://10.0.2.2:8000/".asBuildConfigString())
+            buildConfigField("String", "UPDATE_CHANNEL", "preview".asBuildConfigString())
+            buildConfigField("String", "API_BASE_URL", debugApiBaseUrl.asBuildConfigString())
+        }
+        create("sample") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".sample"
+            versionNameSuffix = "-成都试唱"
+            matchingFallbacks += listOf("debug")
+            signingConfig = signingConfigs.getByName("debug")
         }
         release {
+            buildConfigField("String", "UPDATE_CHANNEL", "stable".asBuildConfigString())
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             buildConfigField(
@@ -60,6 +75,11 @@ android {
     }
 
     sourceSets.getByName("androidTest").assets.srcDir("src/test/resources")
+    sourceSets.getByName("sample").apply {
+        java.srcDir("src/debug/java")
+        res.srcDir("src/debug/res")
+        assets.srcDir("src/debug/assets")
+    }
 }
 
 val validateReleaseApiBaseUrl = tasks.register<ValidateReleaseApiBaseUrlTask>("validateReleaseApiBaseUrl") {

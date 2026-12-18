@@ -283,6 +283,13 @@ class PatientClosedLoopTest {
         review.load()
         assertTrue(review.state.value.canPlayback)
         assertTrue(review.state.value.canConfirm)
+        awaitCondition("已校准伴奏就绪", { "state=${review.state.value.backingState}" }) {
+            review.state.value.backingState == com.vocaease.patient.core.media.ReviewBackingState.READY
+        }
+        review.updateMix(com.vocaease.patient.core.media.ReviewMix(
+            preset = com.vocaease.patient.core.media.VoicePreset.ROOM,
+            delayMs = 30,
+        ))
         review.playPause()
         awaitCondition("视频回看播放") { review.state.value.isPlaying }
         review.seekTo(100)
@@ -337,7 +344,8 @@ class PatientClosedLoopTest {
         history.start()
         history.refresh()
         assertEquals(SESSION_ID, history.state.value.items.single().sessionId)
-        assertEquals("88", history.state.value.items.single().score)
+        assertTrue(history.state.value.items.single().isMock)
+        assertEquals(null, history.state.value.items.single().score)
         assertTrue(previewServer.requestCount > 0)
         previewServer.takeRequest().also { request ->
             assertEquals("GET", request.method)
@@ -345,8 +353,9 @@ class PatientClosedLoopTest {
         }
         backend.assertComplete()
 
-        // 期望值由服务端 fixture 独立手算；RED 阶段曾改为 87 并确认只在此处失败。
-        assertEquals("88", result.state.value.content?.overallScore)
+        // 演示 fixture 含 88 分，回顾页仅允许展示演示标识。
+        assertEquals("演示结果", result.state.value.content?.mockLabel)
+        assertEquals(null, result.state.value.content?.overallScore)
     }
 
     private fun installApplicationContainer(value: AndroidAppContainer) {
@@ -465,13 +474,13 @@ private class ClosedLoopBackend(
             path == "/api/v1/patient/songs/$SONG_ID/preview/" -> {
                 expect(
                     request,
-                    query = mapOf("track" to "source"),
+                    query = mapOf("track" to "source", "include_accompaniment" to "true"),
                     method = "POST",
                     authenticated = true,
                     idempotencyKey = null,
                     expectedBody = ExpectedRequestBody.EMPTY,
                 )
-                json("""{"code":"ok","message":"","data":{"url":"$previewUrl","expires_at":"2030-01-01T00:00:00Z"},"request_id":"preview"}""")
+                json("""{"code":"ok","message":"","data":{"url":"$previewUrl","expires_at":"2030-01-01T00:00:00Z","accompaniment":{"url":"$previewUrl","expires_at":"2030-01-01T00:00:00Z","alignment_verified":true,"accompaniment_offset_ms":0}},"request_id":"preview"}""")
             }
             path == "/api/v1/patient/singing-sessions/$SESSION_ID/song-playback/" -> {
                 val track=request.requestUrl!!.queryParameter("track")!!

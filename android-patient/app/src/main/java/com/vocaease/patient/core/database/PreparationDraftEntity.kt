@@ -62,6 +62,22 @@ enum class PreparationDraftStatus {
 
 @Dao
 internal interface PreparationDraftDao {
+    // 录制中断可能早于交接确认。仅解除已结束录制的活跃歌曲占位，旧草稿继续可回看。
+    @Query(
+        """
+        UPDATE preparation_drafts
+        SET status=CASE WHEN status='HANDOFF_PENDING' THEN 'HANDED_OFF' ELSE 'ABANDONED' END,
+            active_song_id=NULL
+        WHERE account_scope=:scope AND active_song_id=:songId AND status IN ('BOUND','HANDOFF_PENDING')
+          AND EXISTS (
+            SELECT 1 FROM drafts d
+            WHERE d.account_scope=:scope AND d.draft_id=preparation_drafts.draft_id
+              AND d.session_id=preparation_drafts.server_session_id AND d.state != 'RECORDING'
+          )
+        """,
+    )
+    suspend fun detachFinished(scope: String, songId: String): Int
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(value: PreparationDraftEntity)
 
@@ -109,13 +125,6 @@ internal interface PreparationDraftDao {
             "WHERE account_scope=:accountScope AND draft_id=:draftId AND status='HANDOFF_PENDING'",
     )
     suspend fun acknowledgeHandoff(accountScope: String, draftId: String): Int
-
-    @Query(
-        "UPDATE preparation_drafts SET status='BOUND', active_song_id=song_id " +
-            "WHERE account_scope=:accountScope AND draft_id=:draftId " +
-            "AND server_session_id=:serverSessionId AND status='HANDED_OFF'",
-    )
-    suspend fun prepareRerecord(accountScope: String, draftId: String, serverSessionId: String): Int
 
     @Query(
         "UPDATE preparation_drafts SET status='ABANDONED', active_song_id=NULL " +

@@ -1,7 +1,20 @@
 package com.vocaease.patient.feature.training
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,13 +26,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,10 +45,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.vocaease.patient.ui.theme.BrandGreen
-import com.vocaease.patient.ui.theme.AppError
 
 data class RecordingUiState(
+    val tuning: com.vocaease.patient.core.media.PlaybackTuning = com.vocaease.patient.core.media.PlaybackTuning(),
+    val tuningBusy: Boolean = false,
     val songTitle: String = "",
     val lyrics: LyricsState = LyricsState.Unavailable,
     val totalDurationMillis: Long = 0,
@@ -50,11 +63,14 @@ data class RecordingUiState(
     val playbackAnchors: List<com.vocaease.patient.core.media.PlaybackAnchor> = emptyList(),
     val faceStatus: String = "请让嘴部、下颌和颈部位于引导区域内",
     val keepScreenOn: Boolean = false,
+    val cameraReady: Boolean = false,
     val navigateReviewDraftId: String? = null,
     val errorMessage: String? = null,
     val showExitConfirmation: Boolean = false,
     val exitBusy: Boolean = false,
     val canResumeRecording: Boolean = true,
+    val controlBusy: Boolean = false,
+    val showRestartConfirmation: Boolean = false,
 )
 
 @Composable
@@ -68,89 +84,107 @@ fun RecordingScreen(
     onRetryReferencePitch: () -> Unit = {},
     onConfirmExit: () -> Unit = {},
     onCancelExit: () -> Unit = {},
+    onPauseToggle: () -> Unit = {},
+    onRequestRestart: () -> Unit = {},
+    onConfirmRestart: () -> Unit = {},
+    onCancelRestart: () -> Unit = {},
+    onTuningChange: (com.vocaease.patient.core.media.PlaybackTuning) -> Unit = {},
 ) {
-    val statusLabel = when (val recording = state.recordingState) {
-        is RecordingState.Countdown -> "准备录制 ${recording.remainingSeconds}"
-        RecordingState.Starting -> "正在启动录制"
-        is RecordingState.Recording -> "●  REC  ${formatTime(state.recordingDurationMillis)}"
-        is RecordingState.Paused -> "录制已暂停"
-        RecordingState.Finalizing -> "正在保存录制…"
-        is RecordingState.Reviewable -> "录制已保存"
-        is RecordingState.Interrupted -> "录制已中断"
-    }
-    val dark = Color(0xFF06100B)
-    val panel = Color(0xFF0D1B14)
-    val muted = Color(0xFF89A094)
-    Column(
-        modifier = Modifier.fillMaxSize().background(dark).testTag("recording-root").padding(horizontal = 14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    val paused = state.recordingState is RecordingState.Paused
+    val active = paused || state.recordingState is RecordingState.Recording
+    val interrupted = state.recordingState is RecordingState.Interrupted
+    val available = !state.controlBusy && !state.exitBusy && !state.showExitConfirmation && !state.showRestartConfirmation
+    // 停止录制始终优先于切换音轨或调音。两种操作可能要等待远端资源。
+    val canStop = active && available
+    val canChange = available && !state.tuningBusy && !state.switchingMode
+    var tuningOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(state.errorMessage) { if (state.errorMessage != null) tuningOpen = false }
+    val expanded = active && tuningOpen
+    BackHandler(enabled = expanded && available) { tuningOpen = false }
+
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(StudioBackground).safeDrawingPadding()
+            .testTag("recording-root").padding(horizontal = 14.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().height(64.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(
-                onClick = onClose,
-                enabled = !state.exitBusy,
-                modifier = Modifier.size(48.dp).semantics {
-                    contentDescription = "返回演唱准备"
-                    role = Role.Button
-                },
+        val compact = maxHeight < 660.dp
+        val gap = if (compact) 5.dp else 10.dp
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            RecordingHeader(
+                title = state.songTitle, recordingState = state.recordingState, cameraReady = state.cameraReady,
+                elapsedSeconds = state.recordingDurationMillis.coerceAtLeast(0) / 1_000,
+                positionSeconds = state.playbackPositionMillis.coerceAtLeast(0) / 1_000,
+                totalSeconds = state.totalDurationMillis.coerceAtLeast(0) / 1_000,
+                enabled = !state.controlBusy && !state.exitBusy, onClose = onClose,
+            )
+            StudioProgress(state.playbackPositionMillis, state.totalDurationMillis)
+            Box(
+                modifier = Modifier.fillMaxWidth().weight(if (compact) .26f else .23f).testTag("recording-lyrics"),
+                contentAlignment = Alignment.Center,
             ) {
-                Text("×", color = Color(0xFFF2FBF6), fontSize = 26.sp)
+                RecordingLyrics(state.lyrics, state.playbackPositionMillis, onRetryLyrics)
             }
-            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(state.songTitle, color = Color(0xFFF2FBF6), fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    "${formatTime(state.playbackPositionMillis)} / ${formatTime(state.totalDurationMillis)}",
-                    color = muted,
-                    fontSize = 10.sp,
-                )
-            }
-            Spacer(Modifier.size(48.dp))
-        }
-        SingingPitchTimeline(state,Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(22.dp)).background(panel).padding(14.dp),onRetryReferencePitch)
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center) {
-            com.vocaease.patient.core.media.SongPlaybackMode.entries.forEach { mode ->
-                androidx.compose.material3.TextButton(onClick={onModeChange(mode)},enabled=state.recordingState is RecordingState.Recording && !state.switchingMode,modifier=Modifier.height(48.dp).testTag("recording-mode-${mode.wire}")) {
-                    Text(if(state.activeMode==mode) "✓ ${mode.label}" else mode.label,color=if(state.activeMode==mode) BrandGreen else muted)
+            if (state.recordingState is RecordingState.Countdown && state.cameraReady) {
+                Column(
+                    Modifier.fillMaxWidth().weight(.37f).clip(RoundedCornerShape(20.dp))
+                        .background(Color(0x80051410)).testTag("recording-countdown"),
+                    verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(state.recordingState.remainingSeconds.toString(), color = Color(0xFF70EABC),
+                        fontSize = if (compact) 40.sp else 64.sp, fontWeight = FontWeight.Bold)
+                    Text("调整好位置，即将开唱", color = StudioText, fontSize = 15.sp)
+                }
+            } else SingingPitchTimeline(
+                state,
+                Modifier.fillMaxWidth().weight(.37f).clip(RoundedCornerShape(20.dp))
+                    .background(Color(0x80051410)).padding(horizontal = 12.dp, vertical = if (compact) 5.dp else 12.dp),
+                onRetryReferencePitch,
+            )
+            Spacer(Modifier.height(gap))
+            // 展开调音不重建或缩放取景器，保持 CameraX 绑定的裁切范围。
+            Box(
+                modifier = Modifier.fillMaxWidth().weight(if (compact) .37f else .40f)
+                    .clip(RoundedCornerShape(20.dp)).background(StudioPanel).testTag("front-camera-preview"),
+            ) {
+                preview()
+                LowerFaceNeckGuide(Modifier.fillMaxSize().padding(bottom = 24.dp))
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (expanded) StudioTuner(state.tuning, canChange, onTuningChange)
+                    val error = state.errorMessage
+                    Text(
+                        error ?: state.faceStatus,
+                        modifier = Modifier.fillMaxWidth().background(Color(0xD507100C))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .semantics { if (error != null) liveRegion = LiveRegionMode.Polite },
+                        color = if (error == null) StudioText else StudioWarning,
+                        textAlign = TextAlign.Center, fontSize = 12.sp, lineHeight = 16.sp,
+                    )
                 }
             }
-        }
-        Spacer(Modifier.height(14.dp))
-        Box(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp, max = 88.dp).testTag("recording-lyrics"),
-            contentAlignment = Alignment.Center,
-        ) {
-            RecordingLyrics(state.lyrics, state.playbackPositionMillis, onRetryLyrics)
-        }
-        Spacer(Modifier.height(8.dp))
-        Box(
-            modifier = Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(24.dp))
-                .background(Color(0xFF1C3328)).testTag("front-camera-preview"),
-        ) {
-            preview()
-            Box(
-                modifier = Modifier.align(Alignment.TopStart).padding(14.dp).clip(CircleShape)
-                    .background(Color(0xCC07100C)).padding(horizontal = 12.dp, vertical = 8.dp),
-            ) {
-                Text(statusLabel, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            }
-            LowerFaceNeckGuide(Modifier.fillMaxSize().padding(bottom=65.dp))
-            Text(
-                state.errorMessage ?: state.faceStatus,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 80.dp).clip(CircleShape)
-                    .background(Color(0xCC07100C)).padding(horizontal = 16.dp, vertical = 8.dp),
-                color = if (state.errorMessage != null) AppError else Color(0xFFD7E9DF),
-                fontSize = 12.sp,
+            Spacer(Modifier.height(gap))
+            StudioControls(
+                recording = true, activeMode = state.activeMode, tuning = state.tuning, expanded = expanded,
+                modeEnabled = state.recordingState is RecordingState.Recording && canChange,
+                tuningEnabled = active && canChange, onModeChange = onModeChange, onToggleTuning = { tuningOpen = !tuningOpen },
             )
-            IconButton(
-                onClick = onStop,
-                enabled = state.recordingState is RecordingState.Recording && !state.exitBusy && !state.showExitConfirmation,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).size(58.dp)
-                    .background(Color(0xFFF6FAF7), CircleShape).semantics { contentDescription = "结束录制" },
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = gap),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(Modifier.size(20.dp).background(AppError, RoundedCornerShape(4.dp)))
+                if (!interrupted) RecordingAction(
+                    label = if (paused) "继续演唱" else "暂停",
+                    onClick = onPauseToggle, enabled = active && available,
+                    primary = paused, modifier = Modifier.weight(1f).testTag("recording-pause"),
+                )
+                RecordingAction(
+                    label = if (paused) "保存已录部分" else "结束并保存",
+                    onClick = onStop, enabled = canStop, primary = !paused && !interrupted,
+                    modifier = Modifier.weight(if (paused) 1.4f else 1.65f)
+                        .semantics { contentDescription = "结束录制" },
+                )
+                if (paused || interrupted) RecordingAction(
+                    label = "重新录制", onClick = onRequestRestart, enabled = canChange, primary = interrupted,
+                    modifier = Modifier.weight(1f).testTag("recording-restart"),
+                )
             }
         }
     }
@@ -163,9 +197,74 @@ fun RecordingScreen(
             dismissButton = { TextButton(onClick = onCancelExit, enabled = !state.exitBusy && state.canResumeRecording) { Text("取消，继续演唱") } },
         )
     }
+    if (state.showRestartConfirmation) AlertDialog(
+        onDismissRequest = { if (!state.controlBusy) onCancelRestart() },
+        title = { Text("重新录制这首歌？") },
+        text = { Text("本次已录内容将被丢弃，从头重新开始。取消后仍保持暂停。") },
+        confirmButton = { TextButton(onClick = onConfirmRestart, enabled = !state.controlBusy) { Text("丢弃并重新录制") } },
+        dismissButton = { TextButton(onClick = onCancelRestart, enabled = !state.controlBusy) { Text("保留本次录制") } },
+    )
 }
 
-private fun formatTime(milliseconds: Long): String {
-    val totalSeconds = milliseconds.coerceAtLeast(0) / 1_000
-    return "%02d:%02d".format(totalSeconds / 60, totalSeconds % 60)
+@Composable
+private fun RecordingHeader(
+    title: String,
+    recordingState: RecordingState,
+    cameraReady: Boolean,
+    elapsedSeconds: Long,
+    positionSeconds: Long,
+    totalSeconds: Long,
+    enabled: Boolean,
+    onClose: () -> Unit,
+) {
+    val status = when (recordingState) {
+        is RecordingState.Countdown -> if (cameraReady) "准备录制 ${recordingState.remainingSeconds}" else "正在打开相机"
+        RecordingState.Starting -> "正在启动录制"
+        is RecordingState.Recording -> "●  REC  ${formatTime(elapsedSeconds)}"
+        is RecordingState.Paused -> "录制已暂停"
+        RecordingState.Finalizing -> "正在保存录制…"
+        is RecordingState.Reviewable -> "录制已保存"
+        is RecordingState.Interrupted -> "录制已中断"
+    }
+    Row(Modifier.fillMaxWidth().heightIn(min = 54.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(
+            onClick = onClose, enabled = enabled,
+            modifier = Modifier.size(48.dp).semantics {
+                contentDescription = "返回演唱准备"
+                role = Role.Button
+            },
+        ) {
+            Text("×", color = StudioText, fontSize = 26.sp)
+        }
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, color = StudioText, fontSize = 16.sp, lineHeight = 21.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
+            Text("${formatTime(positionSeconds)} / ${formatTime(totalSeconds)}",
+                color = StudioMuted, fontSize = 12.sp, lineHeight = 16.sp)
+        }
+        Text(
+            status, color = if (recordingState is RecordingState.Recording) Color(0xFFFFBBAD) else StudioText,
+            fontSize = 12.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.background(Color(0x64071510), RoundedCornerShape(50)).padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+    }
 }
+
+@Composable
+private fun RecordingAction(
+    label: String, onClick: () -> Unit, enabled: Boolean, primary: Boolean, modifier: Modifier,
+) {
+    Button(
+        onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 58.dp),
+        shape = RoundedCornerShape(18.dp), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (primary) StudioAccent else StudioPanel,
+            contentColor = if (primary) StudioInk else StudioText,
+            disabledContainerColor = StudioPanel, disabledContentColor = StudioMuted,
+        ),
+    ) {
+        Text(label, fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+    }
+}
+
+private fun formatTime(totalSeconds: Long): String = "%02d:%02d".format(totalSeconds / 60, totalSeconds % 60)

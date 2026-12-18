@@ -2,12 +2,14 @@ package com.vocaease.patient.feature.history
 
 import com.vocaease.patient.core.network.dto.AnalysisTaskStatus
 import com.vocaease.patient.core.network.dto.AnalysisTaskType
+import com.vocaease.patient.core.network.dto.MusicPhraseDto
 import com.vocaease.patient.core.network.dto.SessionStatus
 import com.vocaease.patient.core.network.dto.SingingAnalysisResult
 import com.vocaease.patient.core.network.dto.SingingSession
 import kotlin.math.roundToInt
 
 enum class ResultContentState {
+    UNSUBMITTED,
     PROCESSING,
     FAILED,
     COMPLETED,
@@ -35,6 +37,7 @@ data class ResultUiModel(
     val safeFailureSummary: String?,
     val canRetry: Boolean,
     val analysisGeneration: Int,
+    val phrases: List<MusicPhraseDto> = emptyList(),
 )
 
 internal data class CurrentGenerationFailure(
@@ -74,24 +77,30 @@ object ResultMapper {
                     it.generation == session.analysisGeneration
             }
             .maxWithOrNull(compareBy<SingingAnalysisResult> { it.generation }.thenBy { it.id })
+        val feedback = session.musicFeedback?.takeIf { it.isRecordedFeedback() }
         val state = when (session.status) {
+            SessionStatus.CREATED, SessionStatus.AWAITING_UPLOAD -> ResultContentState.UNSUBMITTED
             SessionStatus.UPLOADED, SessionStatus.PROCESSING -> ResultContentState.PROCESSING
             SessionStatus.FAILED -> ResultContentState.FAILED
             SessionStatus.CANCELLED -> ResultContentState.CANCELLED
             SessionStatus.COMPLETED -> if (
-                metricResult?.status == AnalysisTaskStatus.SUCCEEDED
+                metricResult?.status == AnalysisTaskStatus.SUCCEEDED || feedback != null
             ) ResultContentState.COMPLETED else ResultContentState.RESULT_SYNCING
             else -> ResultContentState.UNKNOWN
         }
-        val pitch = if (state == ResultContentState.COMPLETED) metricResult.validPitch() else emptyList()
+        val completed = state == ResultContentState.COMPLETED
+        val mock = session.isMock || metricResult?.isMock == true
+        val realMetrics = completed && !mock && metricResult?.status == AnalysisTaskStatus.SUCCEEDED
+        val pitch = if (realMetrics) metricResult.validPitch() else emptyList()
         return ResultUiModel(
             sessionId = session.id.toString(),
             songTitle = session.song.title,
             artist = session.song.artist,
             durationSeconds = session.durationSeconds?.takeIf { it >= 0 },
             contentState = state,
-            overallScore = if (state == ResultContentState.COMPLETED) overallScore(session.score?.toDouble()) else null,
-            mockLabel = if (state == ResultContentState.COMPLETED) mockLabel(metricResult?.isMock) else null,
+            overallScore = if (realMetrics) overallScore(session.score?.toDouble()) else null,
+            mockLabel = if (completed) mockLabel(mock) else null,
+            phrases = if (completed) feedback?.phrases.orEmpty() else emptyList(),
             componentScores = List(3) { NO_COMPONENT_SCORE },
             pitchPoints = pitch,
             pitchMessage = if (state == ResultContentState.COMPLETED && pitch.isEmpty()) NO_PITCH else null,
