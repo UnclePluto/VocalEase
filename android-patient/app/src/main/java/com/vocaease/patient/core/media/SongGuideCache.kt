@@ -61,6 +61,8 @@ internal class SongGuideCache(context: Context, private val scopeHash: String) {
                 if (!SongAudioCache.complete(cache, target) && app.cacheDir.usableSpace >= 512L * 1024 * 1024) {
                     val bytes = Json.encodeToString(value).encodeToByteArray()
                     if (bytes.size <= MAX_BYTES) {
+                        // 没有已点选的音轨时，不产生无法从管理页删除的孤立文件。
+                        if (!SongCacheIndex(cache, scopeHash).tagGuide(target, id)) return@withContext value
                         val source = SongAudioCache.source(cache, target, DataSource.Factory { ByteArrayDataSource(bytes) })
                         SongAudioCache.fill(cache, target, spec.uri.toString(), source)
                     }

@@ -158,6 +158,7 @@ data class ProfileNavigation(
     val openTreatmentPlan: () -> Unit,
     val openPendingUploads: () -> Unit,
     val openSettings: () -> Unit,
+    val openSongCache: () -> Unit = {},
     val openReview: (String) -> Unit = {},
 )
 
@@ -354,6 +355,7 @@ private fun AppNavHost(
                     openTreatmentPlan = { navController.navigate(AppRoute.TreatmentPlan) },
                     openPendingUploads = { navController.navigate(AppRoute.PendingUploads) },
                     openSettings = { navController.navigate(AppRoute.Settings) },
+                    openSongCache = { navController.navigate(AppRoute.SongCache) },
                 ),
             )
         }
@@ -403,6 +405,13 @@ private fun AppNavHost(
                         popUpTo(AppRoute.Review(route.draftId)) { inclusive = true }
                     }
                 },
+            )
+        }
+        composable<AppRoute.SongCache> {
+            val container = LocalAppContainer.current
+            val storage = remember(container) { container.draftStorage.current() }
+            com.vocaease.patient.feature.profile.SongCacheScreen(
+                storage.accountScopeHash, storage::isLeaseActive, onBack = { navController.popBackStack() },
             )
         }
         composable<AppRoute.PendingUploads> { PendingUploadsRoute { navController.popBackStack() } }
@@ -466,6 +475,7 @@ private fun CatalogRoute(onSongClick: (String) -> Unit) {
         onPatientRetry = { scope.launch { catalogViewModel.retryPatient() } },
         onRetry = { scope.launch { catalogViewModel.retrySongs() } },
         onLoadMore = { scope.launch { catalogViewModel.loadMore() } },
+        downloadSong = container.mediaFactory::downloadSong,
         onSongClick = { song -> onSongClick(song.id.toString()) },
     )
 }
@@ -499,6 +509,7 @@ private fun ProfileRoute(navigation: ProfileNavigation) {
         onTreatmentPlanClick = navigation.openTreatmentPlan,
         onPendingUploadsClick = navigation.openPendingUploads,
         onSettingsClick = navigation.openSettings,
+        onSongCacheClick = navigation.openSongCache,
         onRetry = { scope.launch { profileViewModel.refresh() } },
         historyItems = historyState.items,
         onHistoryItemClick = navigation.openResult,

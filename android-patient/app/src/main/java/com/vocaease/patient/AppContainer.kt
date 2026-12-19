@@ -33,7 +33,8 @@ import com.vocaease.patient.core.security.RevocationExecutor
 import com.vocaease.patient.core.security.RevocationWorkerGateway
 import com.vocaease.patient.feature.auth.AuthRepository
 import com.vocaease.patient.feature.catalog.PatientRepository
-import com.vocaease.patient.feature.catalog.SongPrefetcher
+import com.vocaease.patient.feature.catalog.SongDownloads
+import com.vocaease.patient.feature.catalog.CatalogSongUi
 import com.vocaease.patient.feature.catalog.SongPagingSource
 import com.vocaease.patient.feature.catalog.SongRepository
 import com.vocaease.patient.feature.catalog.VocaEasePatientRemoteDataSource
@@ -112,6 +113,7 @@ fun interface RepositoryFactory {
 }
 
 interface MediaFactory {
+    suspend fun downloadSong(song: CatalogSongUi)
     fun createPreviewSession(): PreviewSession
     fun createReviewPlayer(storage: AccountScopedDraftStorage, playerView: PlayerView? = null): ReviewPlayer
 }
@@ -194,7 +196,9 @@ class AndroidAppContainer(
     override val songRepository = SongRepository(accountSession) { keyword ->
         SongPagingSource(VocaEaseSongRemoteDataSource(patientApi), keyword)
     }
-    private val songPrefetcher = SongPrefetcher(context.applicationContext, accountSession, patientApi, dependencies.apiBaseUrl)
+    private val songDownloads = SongDownloads(context.applicationContext, accountSession, dependencies.apiBaseUrl) {
+        patientApi.previewSongPair(it).data
+    }
     override val sessionEvents = sessionGraph.sessionEvents
     private val patientDatabase = VocaEaseDatabase.create(context)
     private val encryptedFileStore = ChunkedAesGcmFileStore(context)
@@ -236,12 +240,13 @@ class AndroidAppContainer(
     }
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override val mediaFactory = object : MediaFactory {
+        override suspend fun downloadSong(song: CatalogSongUi) = songDownloads.download(song)
+
         override fun createPreviewSession(): PreviewSession = com.vocaease.patient.core.media.createSongPreviewSession(
             context.applicationContext,
-            VocaEasePreviewGrantSource(patientApi, dependencies.apiBaseUrl),
+            VocaEasePreviewGrantSource(patientApi, dependencies.apiBaseUrl, songDownloads::take),
             accountSession.current()?.let { ChunkedAesGcmFileStore.sha256(it.patientId) },
-            onReleased = songPrefetcher::playerReleased,
-        ).also { songPrefetcher.playerOpened() }
+        )
 
         @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
         override fun createReviewPlayer(storage: AccountScopedDraftStorage, playerView: PlayerView?): ReviewPlayer =
@@ -274,7 +279,6 @@ class AndroidAppContainer(
     override val settingsAccountActions: SettingsAccountActions = ProductionSettingsAccountActions(accountExitManager)
 
     init {
-        applicationScope.launch { songPrefetcher.observe(songRepository.snapshot) }
         authRepository.registerPreparedLogoutRecovery(accountExitManager::recoverAuthenticationFinalization)
         val cleanupScheduler = DailyDraftCleanupScheduler(context)
         val tempFiles = PrivateRecordingTempFiles(context)
@@ -282,6 +286,7 @@ class AndroidAppContainer(
         var accountRecoveryJob: Job? = null
         var previousUploadScope: String? = null
         accountSession.addLeaseChangedListener {
+            songDownloads.clear()
             recordingPlaybackHandoff.discardAll()
             previousUploadScope?.let(uploadCoordinator::cancelAccount)
             previousUploadScope?.let(analysisCoordinator::cancelAccount)

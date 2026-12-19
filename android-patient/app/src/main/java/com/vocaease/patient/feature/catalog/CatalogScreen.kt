@@ -1,5 +1,11 @@
 package com.vocaease.patient.feature.catalog
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -68,13 +74,44 @@ fun CatalogScreen(
     onLoadMore: () -> Unit,
     onSongClick: (CatalogSongUi) -> Unit,
     modifier: Modifier = Modifier,
+    downloadSong: suspend (CatalogSongUi) -> Unit = {},
 ) {
+    var selected by remember { mutableStateOf<CatalogSongUi?>(null) }
+    var failure by remember(state.keyword) { mutableStateOf<Pair<java.util.UUID, String>?>(null) }
+    BackHandler(enabled = selected != null) { selected = null }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { selected = null }
+    LaunchedEffect(selected, state.canStartTraining) {
+        val song = selected ?: return@LaunchedEffect
+        if (!state.canStartTraining) {
+            selected = null
+            return@LaunchedEffect
+        }
+        try {
+            downloadSong(song)
+            ensureActive()
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            if (selected == song) {
+                val message = if (error is InsufficientSongSpace) "空间不足，请清理缓存" else "下载失败，点击重试"
+                failure = song.id to message
+                selected = null
+            }
+            return@LaunchedEffect
+        }
+        if (selected == song) {
+            selected = null
+            onSongClick(song)
+        }
+    }
+
     val focus = LocalFocusManager.current
     var searchVisible by remember { mutableStateOf(state.keyword.isNotBlank()) }
     var query by remember(state.keyword) { mutableStateOf(state.keyword) }
     val clearSearch: () -> Unit = {
         focus.clearFocus()
         query = ""
+        selected = null
         if (state.keyword.isNotBlank()) onSearch("")
     }
 
@@ -97,11 +134,13 @@ fun CatalogScreen(
                 onQueryChange = { query = it },
                 onClearSearch = clearSearch,
                 onSearchToggle = {
+                    selected = null
                     if (searchVisible) clearSearch()
                     searchVisible = !searchVisible
                 },
                 onSearch = {
                     focus.clearFocus()
+                    selected = null
                     query = query.trim()
                     if (query.isNotEmpty() || state.keyword.isNotBlank()) onSearch(query)
                 },
@@ -194,7 +233,12 @@ fun CatalogScreen(
                 song = song,
                 coverColor = songCoverColor(index),
                 enabled = state.canStartTraining,
-                onClick = { onSongClick(song) },
+                downloading = selected?.id == song.id,
+                error = failure?.takeIf { it.first == song.id }?.second,
+                onClick = {
+                    failure = null
+                    selected = song
+                },
             )
         }
         if (state.canLoadMore) {
@@ -308,6 +352,8 @@ private fun SongCard(
     song: CatalogSongUi,
     coverColor: Color,
     enabled: Boolean,
+    downloading: Boolean,
+    error: String?,
     onClick: () -> Unit,
 ) {
     Card(
@@ -322,7 +368,7 @@ private fun SongCard(
             containerColor = AppWhite,
             disabledContainerColor = AppWhite.copy(alpha = 0.62f),
         ),
-        border = BorderStroke(1.dp, Color(0xFFDEE8E2)),
+        border = BorderStroke(1.dp, if (downloading) BrandGreen else Color(0xFFDEE8E2)),
     ) {
         Row(
             modifier = Modifier
@@ -350,14 +396,25 @@ private fun SongCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    "${song.artist}  ·  ${song.durationSeconds.asDuration()}",
-                    color = TextSecondary,
+                    error ?: "${song.artist}  ·  ${song.durationSeconds.asDuration()}",
+                    color = if (error != null) MaterialTheme.colorScheme.error else TextSecondary,
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text("›", color = TextSecondary, fontSize = 22.sp)
+            if (downloading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp).testTag("song-loading-${song.id}"),
+                    strokeWidth = 2.dp,
+                    color = BrandForest,
+                    trackColor = AppSurfaceVariant,
+                )
+                Spacer(Modifier.width(7.dp))
+                Text("下载中", color = BrandForest, fontSize = 12.sp)
+            } else {
+                Text("›", color = TextSecondary, fontSize = 22.sp)
+            }
         }
     }
 }

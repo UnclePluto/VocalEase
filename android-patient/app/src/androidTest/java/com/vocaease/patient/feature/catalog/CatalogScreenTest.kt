@@ -1,6 +1,9 @@
 package com.vocaease.patient.feature.catalog
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -197,6 +200,63 @@ class CatalogScreenTest {
         field.performTextInput(" 小幸运 ")
         field.performImeAction()
         composeRule.runOnIdle { assertEquals(listOf("小幸运"), searches) }
+    }
+
+    @Test
+    fun 点歌只下载当前行且改选后只进入最后一首() {
+        val first = catalogState().songs.single()
+        val second = first.copy(id = UUID.randomUUID(), title = "成都", artist = "赵雷")
+        val state = catalogState().copy(songs = listOf(first, second), treatmentProgress = null)
+        val downloads = mutableListOf<String>()
+        val selected = mutableListOf<String>()
+        val finish = kotlinx.coroutines.CompletableDeferred<Unit>()
+        composeRule.setContent {
+            VocaEaseTheme {
+                CatalogScreen(
+                    state, {}, {}, {}, {}, onSongClick = { selected += it.title },
+                    downloadSong = { downloads += it.title; finish.await() },
+                )
+            }
+        }
+        composeRule.runOnIdle { assertEquals(emptyList<String>(), downloads) }
+        val firstRow = composeRule.onNodeWithTag("song-card-${first.id}")
+        firstRow.performClick()
+        composeRule.onNodeWithTag("song-loading-${first.id}", useUnmergedTree = true).assertIsDisplayed()
+        firstRow.performClick()
+        composeRule.runOnIdle { assertEquals(listOf(first.title), downloads) }
+        composeRule.onNodeWithTag("song-card-${second.id}").performClick()
+        composeRule.onNodeWithTag("song-loading-${first.id}", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("song-loading-${second.id}", useUnmergedTree = true).assertIsDisplayed()
+        val image = composeRule.onRoot().captureToImage().asAndroidBitmap()
+        java.io.File(composeRule.activity.cacheDir, "song-loading.png").outputStream().use {
+            image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }
+        composeRule.runOnIdle {
+            assertEquals(emptyList<String>(), selected)
+            assertEquals(listOf(first.title, second.title), downloads)
+            finish.complete(Unit)
+        }
+        composeRule.waitForIdle()
+        composeRule.runOnIdle { assertEquals(listOf(second.title), selected) }
+    }
+
+    @Test
+    fun 下载失败停留在原行并允许重试() {
+        var attempts = 0
+        var entered = 0
+        composeRule.setContent {
+            VocaEaseTheme {
+                CatalogScreen(
+                    catalogState(), {}, {}, {}, {}, onSongClick = { entered++ },
+                    downloadSong = { if (++attempts == 1) throw java.io.IOException() },
+                )
+            }
+        }
+        composeRule.onNodeWithText("小幸运").performClick()
+        composeRule.onNodeWithText("下载失败，点击重试").assertIsDisplayed()
+        composeRule.runOnIdle { assertEquals(0, entered) }
+        composeRule.onNodeWithText("小幸运").performClick()
+        composeRule.runOnIdle { assertEquals(1, entered) }
     }
 
     private fun catalogState() = CatalogUiState(

@@ -47,6 +47,7 @@ class VocaEasePreparationSongSource(
 class VocaEasePreviewGrantSource(
     private val api: PatientApi,
     baseUrl: String = BuildConfig.API_BASE_URL,
+    private val takeDownloadedPair: (String) -> PrivateUrlDto? = { null },
 ) : PreviewGrantSource {
     private val apiBaseUrl = baseUrl.toHttpUrl()
     // 每个播放器持有独立实例。仅复用该会话不可变的媒体绑定，授权 URL 仍按轨获取与刷新。
@@ -56,7 +57,7 @@ class VocaEasePreviewGrantSource(
 
     override suspend fun prepareTracks(songId: String) {
         initialGrants.clear()
-        val pair = api.previewSongPair(songId).data
+        val pair = takeDownloadedPair(songId) ?: api.previewSongPair(songId).data
         initialGrants[songId to SongPlaybackMode.ORIGINAL] = pair.copy(accompaniment = null)
         pair.accompaniment?.let { initialGrants[songId to SongPlaybackMode.ACCOMPANIMENT] = it }
     }

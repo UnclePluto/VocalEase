@@ -37,10 +37,6 @@ internal object SongAudioCache {
         ).also { instance = it }
     }
 
-    // 主动预取留足录唱空间，不将系统可回收的其它应用缓存算作可用空间。
-    fun canPrefetch(context: Context): Boolean =
-        context.cacheDir.usableSpace >= 1024 * MIB && get(context).cacheSpace < LIMIT - 100 * MIB
-
     fun complete(cache: Cache, key: String): Boolean {
         val length = ContentMetadata.getContentLength(cache.getContentMetadata(key))
         return length > 0 && cache.isCached(key, 0, length)
@@ -66,7 +62,7 @@ internal object SongAudioCache {
         val job = currentCoroutineContext()
         job.ensureActive()
         val spec = DataSpec.Builder().setUri(url).setKey(key).build()
-        // CacheWriter 仅补缺失区间。网络变化、切号或点歌时从下一个数据块停止。
+        // 仅补缺失区间。改选其他歌曲或离开曲库时，从下一个数据块停止。
         CacheWriter(source, spec, null) { _, _, _ ->
             if (!job.isActive) throw InterruptedIOException()
         }.cache()
@@ -96,7 +92,8 @@ internal fun ExoPlayer.setSongTrack(context: Context, scopeHash: String?, url: S
         try {
             SongAudioCache.source(
                 SongAudioCache.get(context), key,
-                writable = context.cacheDir.usableSpace >= 512 * MIB,
+                // 仅点歌时写入，回听不会把用户已经删除的缓存重新下载到磁盘。
+                writable = false,
             )
         } catch (_: Exception) {
             DefaultHttpDataSource.Factory().createDataSource()

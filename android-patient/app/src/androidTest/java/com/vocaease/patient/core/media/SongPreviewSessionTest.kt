@@ -269,9 +269,12 @@ class SongPreviewSessionTest {
         }
     }
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     @Test fun guideCacheRequiresMatchingServerVersionAndAccount() = runBlocking<Unit> {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val owner = java.util.UUID.randomUUID().toString()
+        val index = SongCacheIndex(SongAudioCache.get(context), owner)
+        index.tag("$owner-track", "id", "测试歌曲", "歌手", "source")
         val cache = SongGuideCache(context, owner)
         val fingerprint = "a".repeat(64)
         val lyrics = SongLyricsDto(listOf(LyricLineDto(500, "歌词")), fingerprint)
@@ -285,6 +288,7 @@ class SongPreviewSessionTest {
         val other = SongGuideCache(context, "other-$owner")
         assertEquals(emptyList<LyricLineDto>(), other.lyrics("id", fingerprint) { SongLyricsDto(emptyList()) }.lines)
         assertEquals(emptyList<LyricLineDto>(), cache.lyrics("id", null) { SongLyricsDto(emptyList()) }.lines)
+        index.remove("id")
     }
 
     private fun tone(frequency: Int): ByteArray {

@@ -61,6 +61,7 @@ fun ProfileScreen(
     historyItems: List<HistoryItem> = emptyList(),
     onHistoryItemClick: (String) -> Unit = {},
     onReview: (String) -> Unit = {},
+    onSongCacheClick: () -> Unit = {},
 ) {
     val hasPatientContent = state.patientStatus == ProfilePatientStatus.CONTENT ||
         (state.patientStatus == ProfilePatientStatus.ERROR && state.patientName.isNotBlank())
@@ -75,6 +76,9 @@ fun ProfileScreen(
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text("我的", color = TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(1f))
+                androidx.compose.material3.TextButton(onClick = onSongCacheClick) {
+                    Text("歌曲缓存", color = BrandForest, fontSize = 14.sp)
+                }
                 Box(
                     modifier = Modifier
                         .size(MinimumTouchTargetSize)

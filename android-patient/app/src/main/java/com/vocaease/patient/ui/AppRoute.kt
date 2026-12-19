@@ -37,5 +37,8 @@ sealed interface AppRoute {
     data class Result(val sessionId: String) : AppRoute
 
     @Serializable
+    data object SongCache : AppRoute
+
+    @Serializable
     data object Settings : AppRoute
 }

@@ -31,7 +31,6 @@ class DualTrackPreviewSession(
     private val accompaniment: Track,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val grantSource: PreviewGrantSource? = null,
-    private val onReleased: () -> Unit = {},
 ) : PreviewSession {
     class Track(val session: PreviewSession, val engine: PreviewEngine)
 
@@ -404,7 +403,6 @@ class DualTrackPreviewSession(
         scope.cancel()
         original.session.release()
         accompaniment.session.release()
-        onReleased()
     }
 
     override suspend fun awaitReleased() {

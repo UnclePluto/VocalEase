@@ -6,7 +6,6 @@ internal fun createSongPreviewSession(
     context: Context,
     grantSource: PreviewGrantSource,
     accountScopeHash: String? = null,
-    onReleased: () -> Unit = {},
 ): PreviewSession {
     fun track(selectedMode: SongPlaybackMode): DualTrackPreviewSession.Track {
         val source = object : PreviewGrantSource {
@@ -21,6 +20,5 @@ internal fun createSongPreviewSession(
         track(SongPlaybackMode.ORIGINAL),
         track(SongPlaybackMode.ACCOMPANIMENT),
         grantSource = grantSource,
-        onReleased = onReleased,
     )
 }
