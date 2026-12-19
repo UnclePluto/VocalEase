@@ -55,8 +55,8 @@ class SingingPitchTimelineTest {
             note(2260, 2690, 64), note(2690, 3100, 62), note(3100, 3620, 60),
             note(3910, 4320, 60), note(4320, 4840, 63), note(4840, 5440, 65), note(5440, 6100, 63),
         )
-        fun stateFor(pitch: Float?) : RecordingUiState {
-            val samples = List(15) { PitchSample(800L + it * 50, pitch, if (pitch == null) 0f else .98f) }
+        fun stateFor(pitch: Float?, frames: Int = 15): RecordingUiState {
+            val samples = List(frames) { PitchSample(1500L - (frames - 1 - it) * 50, pitch, if (pitch == null) 0f else .98f) }
             return RecordingUiState(
                 referencePitch = ReferencePitchState.Ready("practice", notes),
                 playbackPositionMillis = 1500, recordingDurationMillis = 1500,
@@ -81,10 +81,51 @@ class SingingPitchTimelineTest {
         screenshot("guide-steady.png")
         composeRule.runOnIdle { state.value = stateFor(293.66f) }
         composeRule.onNodeWithTag("pitch-direction-label").assertTextEquals("很接近了，再唱低一点")
+        assertTrue("1000 和 1050 毫秒唱在原音 C♯4 的容差内，应保留该段绿色", countGreenPixels() > 0)
+        // 只看 1100 毫秒以后的错音，不应点亮，原谱中的短暂八度误检也不能加分。
+        composeRule.runOnIdle { state.value = stateFor(293.66f, frames = 9) }
+        composeRule.onNodeWithTag("pitch-direction-label").assertTextEquals("很接近了，再唱低一点")
         assertEquals(0, countGreenPixels())
         screenshot("guide-close.png")
         composeRule.runOnIdle { state.value = stateFor(null) }
         composeRule.onNodeWithTag("patient-pitch-label").assertDoesNotExist()
+        assertEquals(0, countGreenPixels())
+    }
+
+    @Test fun 合并线内唱准原音能点亮且同一横条其他时刻不会误亮() {
+        fun stateFor(start: Long, middlePitch: Float): RecordingUiState {
+            val notes = listOf(
+                ReferenceNoteDto(79180, 80360, 50f, .98f),
+                ReferenceNoteDto(80360, 80580, middlePitch, .992f),
+                ReferenceNoteDto(80580, 82620, 50f, .98f),
+            )
+            val samples = List(5) { PitchSample(start + it * 46L, 164.81f, .99f) } // E3
+            val now = samples.last().recordingMs
+            return RecordingUiState(
+                referencePitch = ReferencePitchState.Ready("ornament", notes),
+                playbackPositionMillis = now, recordingDurationMillis = now,
+                recordingState = RecordingState.Recording(0, 0), patientPitch = samples.last(), pitchHistory = samples,
+                playbackAnchors = listOf(PlaybackAnchor(0, 0, SongPlaybackMode.ACCOMPANIMENT, true, 0)),
+            )
+        }
+        val state = mutableStateOf(stateFor(80380, 50f))
+        composeRule.setContent {
+            SingingPitchTimeline(state.value, Modifier.width(362.dp).height(196.dp)
+                .background(Color(0xFF081910)).padding(12.dp))
+        }
+        composeRule.onNodeWithTag("pitch-direction-label").assertTextContains("再唱低一点", substring = true)
+        assertEquals(0, countGreenPixels())
+        // 只更新原谱，合并后的横条相同，也要重新计算反馈。
+        composeRule.runOnIdle { state.value = stateFor(80380, 51.89f) }
+        composeRule.onNodeWithTag("pitch-direction-label").assertTextEquals("跟上了")
+        composeRule.onNodeWithTag("target-pitch-label").assertTextEquals("目标 D3")
+        composeRule.onNodeWithTag("patient-pitch-label").assertTextEquals("当前 E3")
+        assertTrue(countGreenPixels() > 0)
+        val bitmap = composeRule.onNodeWithTag("singing-pitch-timeline").captureToImage().asAndroidBitmap()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        File(context.cacheDir, "guide-raw.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        composeRule.runOnIdle { state.value = stateFor(82000, 51.89f) }
+        composeRule.onNodeWithTag("pitch-direction-label").assertTextContains("再唱低一点", substring = true)
         assertEquals(0, countGreenPixels())
     }
 

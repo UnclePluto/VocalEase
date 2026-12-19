@@ -104,6 +104,109 @@ class KaraokePitchGuideTest {
         playback: List<PlaybackAnchor> = anchors, playing: Boolean = true) =
         karaokeFeedback(target, history, playback, history.last(), now, songMs, playing)
 
+    @Test fun mergedBarAcceptsBothTheLineAndTheOriginalNoteOnlyAtItsOwnTime() {
+        val raw = listOf(note(0, 480, 60f), note(480, 700, 61.89f), note(700, 2000, 60f))
+        val guide = buildKaraokeGuide(raw)
+        assertEquals(target, guide)
+        for (pitch in listOf(60f, 61.89f)) {
+            val history = List(13) { sample(350 + it * 50L, pitch) }
+            val result = karaokeFeedback(guide, history, anchors, history.last(), 950, 950, true, rawNotes = raw)
+            val expected = if (pitch == 60f) KaraokeMatchSpan(350, 950) else KaraokeMatchSpan(500, 650)
+            assertEquals(listOf(expected), result.matchedSpans)
+            assertEquals(pitch == 60f, result.isMatching)
+        }
+        // 纠偏必须逐帧查原谱，刚离开装饰音时不能拿前面唱准的几十毫秒凑满纠偏时长。
+        fun cueAt(now: Long): SingingPitchCue {
+            val history = List(5) { sample(now - 200 + it * 50L, 61.89f) }
+            val result = karaokeFeedback(guide, history, anchors, history.last(), now, now, true, rawNotes = raw)
+            return singingPitchCue(guide, history, history.last(), now, now, true, result.isMatching,
+                rawNotes = raw, anchors = anchors)
+        }
+        assertEquals(0, cueAt(650).cents)
+        assertEquals("跟上了", cueAt(650).label)
+        assertEquals("很接近了", cueAt(800).label)
+        assertEquals("很接近了，再唱低一点", cueAt(900).label)
+    }
+
+    @Test fun fastOrSlowTransposedTurnUsesSampleClockEvenAfterThePlayheadHasPassedIt() {
+        val raw = listOf(note(0, 480, 60f), note(480, 660, 58f), note(660, 2000, 60f))
+        val guide = buildKaraokeGuide(raw)
+        assertEquals(target, guide)
+        for ((shift, speed) in listOf(-4 to .5f, 3 to 2f)) {
+            val tuning = PlaybackTuning(shift, speed)
+            val playback = listOf(anchors.single().copy(recordingMs = 1000, songMs = 540,
+                pitchSemitones = shift, speed = speed))
+            val history = listOf(sample(1000, 58f + shift), sample(1050, 58f + shift))
+            val time = 540L + (50 * speed).toLong()
+            val result = karaokeFeedback(guide, history, playback, history.last(), 1050, time, true, tuning, raw)
+            assertTrue(result.isMatching)
+            assertEquals(listOf(KaraokeMatchSpan(540, time, shift)), result.matchedSpans)
+            val shifted = listOf(note(0, 2000, 60f + shift))
+            val cue = singingPitchCue(shifted, history, history.last(), 1070, time + (20 * speed).toLong(),
+                true, result.isMatching, time, speed = speed, rawNotes = raw, anchors = playback)
+            assertEquals(0, cue.cents)
+            assertEquals(58f + shift, requireNotNull(cue.detectedMidi), .01f)
+            assertEquals("跟上了", cue.label)
+        }
+    }
+
+    @Test fun singingAQuickChangeCanStayLitWithoutAcceptingIntermediateOrNeighboringNotes() {
+        val raw = listOf(note(0, 500, 60f), note(500, 620, 64f), note(620, 2000, 60f))
+        val guide = buildKaraokeGuide(raw)
+        assertEquals(target, guide)
+        val history = listOf(sample(450, 60f), sample(500, 64f))
+        val result = karaokeFeedback(guide, history, anchors, history.last(), 500, 500, true, rawNotes = raw)
+        assertTrue(result.isMatching)
+        val cue = singingPitchCue(guide, history, history.last(), 500, 500, true, result.isMatching,
+            rawNotes = raw, anchors = anchors)
+        assertEquals("跟上了", cue.label)
+        assertEquals(64f, requireNotNull(cue.detectedMidi), .01f)
+        for ((time, pitch) in listOf(400L to 64f, 500L to 62f, 620L to 64f)) {
+            val miss = listOf(sample(time, pitch), sample(time + 46, pitch))
+            assertTrue(karaokeFeedback(guide, miss, anchors, miss.last(), time + 46, time + 46,
+                true, rawNotes = raw).matchedSpans.isEmpty())
+        }
+    }
+
+    @Test fun alternatingNoiseOnAFlatNoteDoesNotLookLikeARealTurn() {
+        val history = List(10) { sample(it * 46L, if (it % 2 == 0) 58.75f else 61.25f) }
+        val result = karaokeFeedback(target, history, anchors, history.last(), 414, 414, true, rawNotes = target)
+        val cue = singingPitchCue(target, history, history.last(), 414, 414, true, result.isMatching,
+            matchedDurationMs = result.matchedDurationMs, rawNotes = target, anchors = anchors)
+        assertNull(cue.detectedMidi)
+        assertEquals("跟着亮线唱", cue.label)
+    }
+
+    @Test fun anUnmatchedVoiceBetweenTargetsDoesNotGetContradictoryDirections() {
+        for (direction in listOf(-1, 1)) {
+            val raw = listOf(note(0, 500, 60f), note(500, 700, 60f + direction * 4), note(700, 2000, 60f))
+            val guide = buildKaraokeGuide(raw)
+            assertEquals(target, guide)
+            val history = List(5) { sample(500 + it * 46L, 60f + direction * 2.5f) }
+            val result = karaokeFeedback(guide, history, anchors, history.last(), 684, 684, true, rawNotes = raw)
+            assertFalse(result.isMatching)
+            val cue = singingPitchCue(guide, history, history.last(), 684, 684, true, result.isMatching,
+                rawNotes = raw, anchors = anchors)
+            assertEquals("很接近了", cue.label)
+        }
+    }
+
+    @Test fun unreliableRawNotesAndOctaveSpikesDoNotCreateAlternativeTargets() {
+        for ((pitch, confidence) in listOf(72f to .99f, 48.7f to .99f, 62f to .4f, 62f to Float.NaN)) {
+            val raw = listOf(note(0, 500, 60f), note(500, 600, pitch, confidence), note(600, 2000, 60f))
+            val guide = buildKaraokeGuide(raw)
+            assertEquals(target, guide)
+            val history = listOf(sample(500, pitch), sample(546, pitch), sample(592, pitch))
+            val result = karaokeFeedback(guide, history, anchors, history.last(), 592, 592, true, rawNotes = raw)
+            assertFalse(result.isMatching)
+            assertTrue(result.matchedSpans.isEmpty())
+        }
+        val raw = listOf(note(500, 600, 63f))
+        val history = listOf(sample(500, 63f), sample(546, 63f))
+        assertFalse(karaokeFeedback(buildKaraokeGuide(raw), history, anchors, history.last(), 546, 546,
+            true, rawNotes = raw).isMatching)
+    }
+
     @Test fun pitchCueSuppressesSingleFrameBreathNoiseAndStaleSamples() {
         val single = listOf(sample(500, 60f))
         assertNull(singingPitchCue(target, single, single.last(), 500, 500, true, false).detectedMidi)
@@ -196,6 +299,24 @@ class KaraokePitchGuideTest {
         val raw = listOf(note(0, 180, 60f), note(260, 500, 60f), note(500, 1200, 61f),
             note(1200, 1500, 61f, .3f), note(1500, 2300, 61f), note(2500, 2540, 80f))
         assertEquals(listOf(note(0, 500, 60f), note(500, 1200, 61f), note(1500, 2300, 61f)), buildKaraokeGuide(raw))
+    }
+
+    @Test fun detectedPcmFollowsTheMergedTurnAtBothSupportedSampleRates() {
+        val raw = listOf(note(0, 480, 50f), note(480, 700, 51.89f), note(700, 2000, 50f))
+        val guide = buildKaraokeGuide(raw)
+        for (rate in listOf(44100, 48000)) {
+            val detector = com.vocaease.patient.core.media.PitchDetector()
+            val count = rate * 46 / 1000
+            val history = List(5) { frame ->
+                val pcm = ShortArray(count) { i ->
+                    (9000 * kotlin.math.sin(2 * Math.PI * 164.81 * (frame * count + i) / rate)).toInt().toShort()
+                }
+                detector.detect(pcm, rate, 500 + frame * 46L)
+            }
+            val result = karaokeFeedback(guide, history, anchors, history.last(), 684, 684, true, rawNotes = raw)
+            assertTrue(result.isMatching)
+            assertEquals(listOf(KaraokeMatchSpan(500, 684)), result.matchedSpans)
+        }
     }
 
     @Test fun relaxationAppliesToDetectedPcmAtBothSupportedSampleRates() {

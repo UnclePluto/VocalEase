@@ -56,9 +56,9 @@ fun SingingPitchTimeline(state: RecordingUiState, modifier: Modifier = Modifier,
             it.segment == state.playbackAnchors.lastOrNull()?.segment && it.track == state.activeMode
     }?.songTimeAt(sample.recordingMs)
     // 仅在收到新采样、校准或变调时计算历史。普通播放帧只需更新坐标和样本时效。
-    val feedback = remember(guide, state.pitchHistory, state.playbackAnchors, sample, state.tuning, sampleSongMs) {
+    val feedback = remember(guide, rawNotes, state.pitchHistory, state.playbackAnchors, sample, state.tuning, sampleSongMs) {
         karaokeFeedback(guide, state.pitchHistory, state.playbackAnchors, sample,
-            sample.recordingMs, sampleSongMs ?: 0, sampleSongMs != null, state.tuning)
+            sample.recordingMs, sampleSongMs ?: 0, sampleSongMs != null, state.tuning, rawNotes)
     }
     val segmentStartMs = remember(state.playbackAnchors) {
         val anchors = state.playbackAnchors
@@ -74,7 +74,7 @@ fun SingingPitchTimeline(state: RecordingUiState, modifier: Modifier = Modifier,
     }
     val cue = singingPitchCue(notes, state.pitchHistory, sample, state.recordingDurationMillis,
         state.playbackPositionMillis, playing, feedback.isMatching, sampleSongMs,
-        feedback.matchedDurationMs, state.tuning.speed, segmentStartMs)
+        feedback.matchedDurationMs, state.tuning.speed, segmentStartMs, rawNotes, state.playbackAnchors)
     val firstNoteMs = notes.firstOrNull()?.startMs
     // 只使用谱面实际显示的首音。判定线前方的音符一旦进入可视区就恢复横条。
     val showIntro = playing && cue.target == null && firstNoteMs != null && firstNoteMs > state.playbackPositionMillis &&
