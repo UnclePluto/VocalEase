@@ -76,8 +76,10 @@ class VocaEasePreviewGrantSource(
         }
     }
 
-    private fun playbackUrl(url: String): String = apiBaseUrl.resolve(url)?.toString()
-        ?: throw NetworkContractException("音频地址无效")
+    private fun playbackUrl(url: String, expiresAt: java.time.Instant): String {
+        if (!expiresAt.isAfter(java.time.Instant.now())) throw NetworkContractException("音频授权已失效")
+        return apiBaseUrl.resolve(url)?.toString() ?: throw NetworkContractException("音频地址无效")
+    }
 
     override suspend fun fetch(songId: String): PreviewGrant = fetch(songId, com.vocaease.patient.core.media.SongPlaybackMode.ORIGINAL, null)
     override suspend fun fetch(songId: String, mode: com.vocaease.patient.core.media.SongPlaybackMode, sessionId: String?): PreviewGrant {
@@ -88,7 +90,7 @@ class VocaEasePreviewGrantSource(
                 if (grant.alignmentVerified) grant.accompanimentOffsetMs ?: throw NetworkContractException("伴奏同步数据不完整") else 0L
             } else 0L
             val url=grant.toDomain()
-            return PreviewGrant(playbackUrl(url.url),url.expiresAt,timelineOffsetMillis=offset)
+            return PreviewGrant(playbackUrl(url.url, url.expiresAt),url.expiresAt,timelineOffsetMillis=offset)
         }
         val binding = sessionBinding(sessionId)
         val grant = api.sessionSongPlayback(sessionId, mode.wire).data
@@ -97,7 +99,8 @@ class VocaEasePreviewGrantSource(
         val offset=if(mode==com.vocaease.patient.core.media.SongPlaybackMode.ACCOMPANIMENT) {
             if (binding.alignmentVerified) binding.accompanimentOffsetMs ?: throw NetworkContractException("会话伴奏同步数据不完整") else 0L
         } else 0L
-        return PreviewGrant(playbackUrl(grant.url), grant.expiresAt.asInstant("grant.expires_at"), grant.assetId, binding,offset)
+        val expiresAt = grant.expiresAt.asInstant("grant.expires_at")
+        return PreviewGrant(playbackUrl(grant.url, expiresAt), expiresAt, grant.assetId, binding,offset)
     }
 }
 

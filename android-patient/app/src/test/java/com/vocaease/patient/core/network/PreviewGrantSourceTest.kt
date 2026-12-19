@@ -10,6 +10,16 @@ import org.junit.Test
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
 class PreviewGrantSourceTest {
+    @Test fun expiredAuthorizationCannotOpenCachedAudio() = runBlocking {
+        val api = java.lang.reflect.Proxy.newProxyInstance(
+            PatientApi::class.java.classLoader, arrayOf(PatientApi::class.java),
+        ) { _, _, _ ->
+            ApiEnvelope("ok", "", PrivateUrlDto("/old", "2000-01-01T00:00:00Z"), "preview")
+        } as PatientApi
+        val failure = runCatching { VocaEasePreviewGrantSource(api).fetch("song") }.exceptionOrNull()
+        org.junit.Assert.assertTrue(failure is NetworkContractException)
+    }
+
     @Test fun pairedPreviewGrantsAreConsumedOnceAndFallbackWorksOnLegacyResponse() = runBlocking {
         val expires = "2099-01-01T00:00:00Z"
         for (hasPair in listOf(true, false)) {
@@ -127,7 +137,7 @@ class PreviewGrantSourceTest {
         ) { _, method, arguments ->
             check(method.name == "previewSong")
             check(arguments!![1] == "accompaniment")
-            ApiEnvelope("ok", "", PrivateUrlDto("https://example.invalid/backing.wav", "2026-10-01T08:00:00+00:00"), "preview")
+            ApiEnvelope("ok", "", PrivateUrlDto("https://example.invalid/backing.wav", "2099-10-01T08:00:00+00:00"), "preview")
         } as PatientApi
         val grant = VocaEasePreviewGrantSource(api).fetch("song", SongPlaybackMode.ACCOMPANIMENT, null)
         assertEquals("https://example.invalid/backing.wav", grant.url)
@@ -141,7 +151,7 @@ class PreviewGrantSourceTest {
         val api = java.lang.reflect.Proxy.newProxyInstance(PatientApi::class.java.classLoader, arrayOf(PatientApi::class.java)) { _, method, _ ->
             when(method.name) {
                 "session" -> session
-                "sessionSongPlayback" -> ApiEnvelope("ok", "", com.vocaease.patient.core.network.dto.SongPlaybackGrantDto(asset,"https://example.invalid/backing.wav","2026-10-01T08:00:00+00:00"),"test")
+                "sessionSongPlayback" -> ApiEnvelope("ok", "", com.vocaease.patient.core.network.dto.SongPlaybackGrantDto(asset,"https://example.invalid/backing.wav","2099-10-01T08:00:00+00:00"),"test")
                 else -> error("不应调用 ${method.name}")
             }
         } as PatientApi

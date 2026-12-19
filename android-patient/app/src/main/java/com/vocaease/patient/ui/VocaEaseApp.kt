@@ -74,6 +74,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.vocaease.patient.AppContainer
 import com.vocaease.patient.LocalAppContainer
+import com.vocaease.patient.core.media.SongGuideCache
 import com.vocaease.patient.feature.auth.AuthFlow
 import com.vocaease.patient.feature.catalog.CatalogScreen
 import com.vocaease.patient.feature.catalog.CatalogViewModel
@@ -829,6 +830,7 @@ private fun RecordingRoute(
         )
     }
     val factory = remember(draftId, coordinator, storage) {
+        val guides = SongGuideCache(context, storage.accountScopeHash)
         viewModelFactory {
             initializer {
                 RecordingViewModel(
@@ -841,9 +843,15 @@ private fun RecordingRoute(
                     },
                     countdownTick = { delay(1_000) },
                     lyricsRepository = LyricsRepository { id ->
-                        playback.preparedLyrics ?: container.patientApi.songLyrics(id).data
+                        check(storage.isLeaseActive())
+                        playback.preparedLyrics ?: guides.lyrics(id, playback.playbackBinding?.lyricsFingerprint) {
+                            container.patientApi.songLyrics(id).data
+                        }
                     },
-                    referenceRepository = com.vocaease.patient.feature.training.ReferencePitchRepository { id, version -> container.patientApi.referencePitch(id, version).data },
+                    referenceRepository = com.vocaease.patient.feature.training.ReferencePitchRepository { id, version ->
+                        check(storage.isLeaseActive())
+                        guides.pitch(id, version) { container.patientApi.referencePitch(id, version).data }
+                    },
                     dispatcher = container.dispatchers.io,
                 )
             }

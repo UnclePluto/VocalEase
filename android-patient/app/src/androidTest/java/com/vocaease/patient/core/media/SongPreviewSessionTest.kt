@@ -1,7 +1,14 @@
 package com.vocaease.patient.core.media
 
+import androidx.media3.datasource.ByteArrayDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.test.platform.app.InstrumentationRegistry
 import com.vocaease.patient.core.network.dto.PlaybackBindingDto
+import com.vocaease.patient.core.network.dto.ReferencePitchDto
+import com.vocaease.patient.core.network.dto.SongLyricsDto
+import com.vocaease.patient.core.network.dto.LyricLineDto
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -167,6 +174,117 @@ class SongPreviewSessionTest {
             original.delete()
             backing.delete()
         }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun cachedPairResumesAndPlaysAfterUrlRenewalWithoutAnyNetwork() = runBlocking<Unit> {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val cache = SongAudioCache.get(context)
+        val owner = java.util.UUID.randomUUID().toString()
+        val requests = mutableListOf<Long>()
+        fun url(mode: SongPlaybackMode) =
+            "https://offline.invalid/prod/song_${mode.wire}/2026/12/19/0123456789abcdef0123456789abcdef?e=456&token=one"
+        for (mode in SongPlaybackMode.entries) {
+            val data = tone(if (mode == SongPlaybackMode.ORIGINAL) 220 else 330)
+            val uri = url(mode)
+            val key = requireNotNull(songCacheKey(owner, uri))
+            val upstream = DataSource.Factory {
+                val memory = ByteArrayDataSource(data)
+                object : DataSource by memory {
+                    override fun getUri() = android.net.Uri.parse("https://redirect.invalid/?token=private")
+                    override fun open(dataSpec: DataSpec): Long {
+                        requests.add(dataSpec.position)
+                        return memory.open(dataSpec)
+                    }
+                }
+            }
+            fun reader() = SongAudioCache.source(cache, key, upstream)
+            val partial = reader()
+            partial.open(DataSpec(android.net.Uri.parse(uri)))
+            val bytes = partial.read(ByteArray(8192), 0, 8192)
+            partial.close()
+            assertFalse(SongAudioCache.complete(cache, key))
+            val renewed = uri.replace("one", "two")
+            SongAudioCache.fill(cache, key, renewed, reader())
+            assertTrue(SongAudioCache.complete(cache, key))
+            assertEquals(bytes.toLong(), requests.last())
+            assertEquals(null, ContentMetadata.getRedirectedUri(cache.getContentMetadata(key)))
+            SongAudioCache.fill(cache, key, renewed, reader())
+        }
+        assertEquals(listOf(0L, 8192L, 0L, 8192L), requests)
+        val grants = AtomicInteger()
+        val source = object : PreviewGrantSource {
+            override suspend fun fetch(songId: String) = fetch(songId, SongPlaybackMode.ORIGINAL, null)
+            override suspend fun fetch(songId: String, mode: SongPlaybackMode, sessionId: String?): PreviewGrant {
+                grants.incrementAndGet()
+                return PreviewGrant(url(mode).replace("one", "new"), Instant.MAX)
+            }
+        }
+        val session = withContext(Dispatchers.Main) { createSongPreviewSession(context, source, owner) }
+        try {
+            session.prepare("cached")
+            withTimeout(8_000) { session.state.first { it == PreviewState.Buffered } }
+            assertEquals(2, grants.get())
+            assertTrue(session.play())
+            assertTrue(session.switchMode(SongPlaybackMode.ACCOMPANIMENT))
+            assertTrue(session.setTuning(PlaybackTuning(-2)))
+            delay(1100)
+            assertTrue(session.currentPositionMillis > 400)
+            assertTrue(session.pause())
+        } finally {
+            session.release()
+            session.awaitReleased()
+            SongPlaybackMode.entries.forEach { cache.removeResource(songCacheKey(owner, url(it))!!) }
+        }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun corruptCachedTrackCanBeReplacedBeforeRetry() = runBlocking<Unit> {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val cache = SongAudioCache.get(context)
+        val owner = java.util.UUID.randomUUID().toString()
+        val url = "https://offline.invalid/prod/song_source/2026/12/19/0123456789abcdef0123456789abcdef?e=456&token=fake"
+        val key = requireNotNull(songCacheKey(owner, url))
+        suspend fun seed(bytes: ByteArray) {
+            val source = SongAudioCache.source(cache, key, DataSource.Factory { ByteArrayDataSource(bytes) })
+            SongAudioCache.fill(cache, key, url, source)
+        }
+        seed(ByteArray(16384))
+        val engine = withContext(Dispatchers.Main) { ExoPreviewEngine(context, owner) }
+        val session = PreviewPlayer(engine, PreviewGrantSource { PreviewGrant(url, Instant.MAX) })
+        try {
+            session.prepare("song")
+            withTimeout(8000) { session.state.first { it is PreviewState.Error } }
+            withTimeout(3000) { while (SongAudioCache.complete(cache, key)) delay(25) }
+            seed(tone(330))
+            session.prepare("song")
+            withTimeout(8000) { session.state.first { it == PreviewState.Buffered } }
+            assertTrue(session.play())
+            delay(800)
+            assertTrue(session.currentPositionMillis > 200)
+        } finally {
+            session.release()
+            session.awaitReleased()
+            cache.removeResource(key)
+        }
+    }
+
+    @Test fun guideCacheRequiresMatchingServerVersionAndAccount() = runBlocking<Unit> {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val owner = java.util.UUID.randomUUID().toString()
+        val cache = SongGuideCache(context, owner)
+        val fingerprint = "a".repeat(64)
+        val lyrics = SongLyricsDto(listOf(LyricLineDto(500, "歌词")), fingerprint)
+        val notes = ReferencePitchDto("ready", "v1")
+        cache.lyrics("id", null) { lyrics }
+        cache.pitch("id", null) { notes }
+        assertEquals(lyrics, cache.lyrics("id", fingerprint) { error("应命中歌词") })
+        assertEquals(notes, cache.pitch("id", "v1") { error("应命中音高") })
+        val replacement = notes.copy(version = "v2")
+        assertEquals(replacement, cache.pitch("id", "v2") { replacement })
+        val other = SongGuideCache(context, "other-$owner")
+        assertEquals(emptyList<LyricLineDto>(), other.lyrics("id", fingerprint) { SongLyricsDto(emptyList()) }.lines)
+        assertEquals(emptyList<LyricLineDto>(), cache.lyrics("id", null) { SongLyricsDto(emptyList()) }.lines)
     }
 
     private fun tone(frequency: Int): ByteArray {

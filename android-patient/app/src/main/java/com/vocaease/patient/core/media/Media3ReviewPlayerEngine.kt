@@ -191,7 +191,7 @@ class Media3ReviewPlayerEngine(
                         releaseBacking()
                     }
                 })
-                audio.setMediaItem(MediaItem.fromUri(track.url))
+                audio.setSongTrack(appContext, storage.accountScopeHash, track.url)
                 audio.prepare()
             } catch (_: TimeoutCancellationException) {
                 emitBacking(ReviewBackingState.FAILED)

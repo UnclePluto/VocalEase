@@ -1,7 +1,6 @@
 package com.vocaease.patient.core.media
 
 import android.content.Context
-import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.HttpDataSource
@@ -694,7 +693,7 @@ internal const val POSITION_SAMPLE_INTERVAL_MS = 50L
 private const val MAX_CLOCK_HOLD_MS = 300L
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-class ExoPreviewEngine(context: Context) : PreviewEngine {
+class ExoPreviewEngine(context: Context, private val accountScopeHash: String? = null) : PreviewEngine {
     private val engineJob = SupervisorJob()
     private val scope = CoroutineScope(engineJob + Dispatchers.Main.immediate)
     private val application = context.applicationContext
@@ -731,6 +730,17 @@ class ExoPreviewEngine(context: Context) : PreviewEngine {
 
         override fun onPlayerError(error: PlaybackException) {
             capturePosition(false)
+            // 不让损坏的缓存把“重新试听”固定在相同的解码错误上。
+            if (error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+                error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED
+            ) {
+                val url = player.currentMediaItem?.localConfiguration?.uri?.toString()
+                val key = if (url != null && accountScopeHash != null) songCacheKey(accountScopeHash, url) else null
+                if (key != null) scope.launch(Dispatchers.IO) {
+                    runCatching { SongAudioCache.get(application).removeResource(key) }
+                }
+            }
             val status = generateSequence(error.cause) { it.cause }
                 .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
                 .firstOrNull()
@@ -810,7 +820,7 @@ class ExoPreviewEngine(context: Context) : PreviewEngine {
             } else {
                 player.pause()
             }
-            player.setMediaItem(MediaItem.fromUri(url))
+            player.setSongTrack(application, accountScopeHash, url)
             player.prepare()
         }
     }
