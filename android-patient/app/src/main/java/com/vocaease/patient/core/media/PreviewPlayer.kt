@@ -146,6 +146,7 @@ class PreviewPlayer internal constructor(
     private var refreshUsed = false
     private var resumeAfterReady = false
     private var pausedDuringBuffering = false
+    private var tuningRecoveryUntil: Long? = null
     private var mediaLoaded = false
     private var activePreparationToken: PreparationToken? = null
     private var pendingPreparation: CompletableDeferred<Result<Unit>>? = null
@@ -238,7 +239,12 @@ class PreviewPlayer internal constructor(
                             engine.setTuning(command.value)
                         } catch (cancelled: CancellationException) { throw cancelled }
                         catch (_: Exception) { false }
-                        if (applied) mutableTuning.value = command.value
+                        if (applied) {
+                            if (boundSessionId == null && mutableState.value == PreviewState.Playing) {
+                                tuningRecoveryUntil = System.nanoTime() + 4_000_000_000L
+                            }
+                            mutableTuning.value = command.value
+                        }
                         command.completion.complete(applied)
                     }
                     is PreviewCommand.CancelPreparation -> {
@@ -299,6 +305,8 @@ class PreviewPlayer internal constructor(
     }
 
     private fun beginActivePreparation(command: PreviewCommand.Prepare) {
+        tuningRecoveryUntil = null
+        pausedDuringBuffering = false
         pendingSwitch?.complete(false); pendingSwitch = null; switchBackup = null
         activePreparationToken = command.token
         // 重新进入歌曲试听不能继续复用上一次录制的会话授权。
@@ -392,9 +400,30 @@ class PreviewPlayer internal constructor(
                 }
             }
             is PreviewEngineEvent.HttpError -> handleHttpError(event.status)
-            PreviewEngineEvent.PlaybackError -> if (!restoreSwitch()) mutableState.value = PreviewState.Error(ERROR_MESSAGE)
-            PreviewEngineEvent.Ended -> mutableState.value = PreviewState.Ended
+            PreviewEngineEvent.PlaybackError -> if (!restoreSwitch() && !recoverTunedPreview()) {
+                mutableState.value = PreviewState.Error(ERROR_MESSAGE)
+            }
+            PreviewEngineEvent.Ended -> {
+                tuningRecoveryUntil = null
+                mutableState.value = PreviewState.Ended
+            }
         }
+    }
+
+    // 调音后解码器若报错，只恢复一次未绑定录制的试听。地址过期仍走原授权刷新流程。
+    private fun recoverTunedPreview(): Boolean {
+        val deadline = tuningRecoveryUntil ?: return false
+        tuningRecoveryUntil = null
+        val grant = currentGrant ?: return false
+        val token = activePreparationToken ?: return false
+        if (!mediaLoaded || boundSessionId != null || System.nanoTime() - deadline >= 0) return false
+        val position = engine.currentPositionMillis
+        bindListener(++generation, token)
+        resumeAfterReady = true
+        mutableState.value = PreviewState.Buffering
+        engine.load(grant.url)
+        engine.seekTo(position)
+        return true
     }
 
     private fun handleHttpError(status: Int) {
@@ -436,6 +465,7 @@ class PreviewPlayer internal constructor(
     }
 
     private suspend fun applyPause(command: PreviewCommand.Pause) {
+        tuningRecoveryUntil = null
         val state = mutableState.value
         if (!mediaLoaded || (state !is PreviewState.Playing && state !is PreviewState.Buffered && state !is PreviewState.Buffering)) {
             command.completion.complete(false)
@@ -449,6 +479,7 @@ class PreviewPlayer internal constructor(
     }
 
     private fun applyRewindToStart(command: PreviewCommand.RewindToStart) {
+        tuningRecoveryUntil = null
         if (mutableState.value !is PreviewState.Buffered && mutableState.value !is PreviewState.Playing &&
             mutableState.value !is PreviewState.Ended || !mediaLoaded
         ) {
@@ -638,10 +669,12 @@ private const val MAX_CLOCK_HOLD_MS = 300L
 class ExoPreviewEngine(context: Context) : PreviewEngine {
     private val engineJob = SupervisorJob()
     private val scope = CoroutineScope(engineJob + Dispatchers.Main.immediate)
+    private val application = context.applicationContext
     // 静音轨略超前时可直接回到刚播放的片段，避免重新请求远程音频。
-    private val player = ExoPlayer.Builder(context.applicationContext)
+    private fun newPlayer() = ExoPlayer.Builder(application)
         .setLoadControl(DefaultLoadControl.Builder().setBackBuffer(2_000, false).build())
         .build()
+    private var player = newPlayer()
     @Volatile
     private var position = PlaybackPositionSample(0)
     private fun capturePosition(playing: Boolean = player.isPlaying) {
@@ -656,40 +689,42 @@ class ExoPreviewEngine(context: Context) : PreviewEngine {
     @Volatile
     private var listener: (suspend (PreviewEngineEvent) -> Unit)? = null
 
-    init {
-        player.addListener(object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                capturePosition()
-                val event = when (playbackState) {
-                    Player.STATE_BUFFERING -> PreviewEngineEvent.Buffering
-                    Player.STATE_READY -> PreviewEngineEvent.Ready
-                    Player.STATE_ENDED -> PreviewEngineEvent.Ended
-                    else -> null
+    private val events = object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            capturePosition()
+            val event = when (playbackState) {
+                Player.STATE_BUFFERING -> PreviewEngineEvent.Buffering
+                Player.STATE_READY -> PreviewEngineEvent.Ready
+                Player.STATE_ENDED -> PreviewEngineEvent.Ended
+                else -> null
+            }
+            if (event != null) dispatch(event)
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            capturePosition(false)
+            val status = generateSequence(error.cause) { it.cause }
+                .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+                .firstOrNull()
+                ?.responseCode
+            dispatch(status?.let(PreviewEngineEvent::HttpError) ?: PreviewEngineEvent.PlaybackError)
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            capturePosition()
+            positionTicker?.cancel()
+            positionTicker = if (isPlaying) scope.launch {
+                while (player.isPlaying) {
+                    capturePosition()
+                    delay(POSITION_SAMPLE_INTERVAL_MS)
                 }
-                if (event != null) dispatch(event)
-            }
+            } else null
+            dispatch(PreviewEngineEvent.PlayingChanged(isPlaying))
+        }
+    }
 
-            override fun onPlayerError(error: PlaybackException) {
-                capturePosition(false)
-                val status = generateSequence(error.cause) { it.cause }
-                    .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
-                    .firstOrNull()
-                    ?.responseCode
-                dispatch(status?.let(PreviewEngineEvent::HttpError) ?: PreviewEngineEvent.PlaybackError)
-            }
-
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                capturePosition()
-                positionTicker?.cancel()
-                positionTicker = if (isPlaying) scope.launch {
-                    while (player.isPlaying) {
-                        capturePosition()
-                        delay(POSITION_SAMPLE_INTERVAL_MS)
-                    }
-                } else null
-                dispatch(PreviewEngineEvent.PlayingChanged(isPlaying))
-            }
-        })
+    init {
+        player.addListener(events)
     }
 
     override fun setListener(listener: suspend (PreviewEngineEvent) -> Unit) {
@@ -718,6 +753,22 @@ class ExoPreviewEngine(context: Context) : PreviewEngine {
     override fun load(url: String) {
         position = PlaybackPositionSample(0)
         scope.launch {
+            if (player.playerError != null) {
+                // 出错的播放器重新 prepare 可能继续失败。保留两轨各自的音量和调音，
+                // 释放旧解码器后再建新实例，是否续播由 PreviewPlayer 统一控制。
+                val parameters = player.playbackParameters
+                val gain = player.volume
+                positionTicker?.cancel()
+                player.removeListener(events)
+                player.release()
+                player = newPlayer().apply {
+                    volume = gain
+                    playbackParameters = parameters
+                    addListener(events)
+                }
+            } else {
+                player.pause()
+            }
             player.setMediaItem(MediaItem.fromUri(url))
             player.prepare()
         }

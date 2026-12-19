@@ -6,6 +6,7 @@ import com.vocaease.patient.core.database.StaleAccountScopeException
 import com.vocaease.patient.core.database.PreparationDraftStatus
 import com.vocaease.patient.core.media.PreviewSession
 import com.vocaease.patient.core.media.PreviewState
+import com.vocaease.patient.core.media.PlaybackTuning
 import com.vocaease.patient.core.network.NetworkContractException
 import java.io.IOException
 import java.util.UUID
@@ -141,6 +142,9 @@ class PreparationViewModel(
 ) : ViewModel() {
     private val creationMutex = Mutex()
     private val readinessMutex = Mutex()
+    private val tuningMutex = Mutex()
+    private val tuningRevision = AtomicLong()
+    private val retryMutex = Mutex()
     private val stateLock = Any()
     private val operationGeneration = AtomicLong()
     private val readinessGeneration = AtomicLong()
@@ -247,6 +251,7 @@ class PreparationViewModel(
     suspend fun startTraining() {
         creationMutex.withLock {
             if (currentState().navigateToRecordingDraftId != null) return@withLock
+            if (!applyLatestTuning(tuningRevision.get())) return@withLock
             refreshReadiness()
             val startingState = currentState()
             val song = startingState.song ?: return@withLock
@@ -363,13 +368,27 @@ class PreparationViewModel(
         return result
     }
 
-    suspend fun setTuning(value: com.vocaease.patient.core.media.PlaybackTuning): Boolean {
-        if (currentState().isCreatingSession) return false
+    suspend fun setTuning(value: PlaybackTuning): Boolean {
+        if (currentState().isCreatingSession || previewHandedOff.get()) return false
+        val revision = tuningRevision.incrementAndGet()
+        // 面板跟手变化。播放中连点时，只把最后一档交给两条音轨。
+        updateState { it.copy(tuning = value) }
+        if (preview.state.value == PreviewState.Playing) delay(200)
+        return applyLatestTuning(revision)
+    }
+
+    private suspend fun applyLatestTuning(revision: Long): Boolean = tuningMutex.withLock {
+        if (revision != tuningRevision.get() || previewHandedOff.get()) return@withLock false
+        val value = currentState().tuning
+        val previous = preview.tuning.value
+        if (previous == value) return@withLock true
         val applied = preview.setTuning(value)
-        updateState { it.copy(tuning = preview.tuning.value,
-            errorMessage = if (applied) null else "音调或速度调整失败，已保留原设置") }
-        if (applied) refreshReadiness()
-        return applied
+        if (revision == tuningRevision.get()) {
+            updateState { it.copy(tuning = preview.tuning.value,
+                errorMessage = if (applied) null else "音调或速度调整失败，已保留原设置") }
+        }
+        if (applied && previous.speed != value.speed) refreshReadiness()
+        applied
     }
 
     suspend fun togglePreview(): Boolean {
@@ -384,15 +403,22 @@ class PreparationViewModel(
 
     suspend fun retryPreview() {
         val song = currentState().song ?: return
-        if (currentState().isCreatingSession || previewHandedOff.get()) return
-        updateState { it.copy(errorMessage = null) }
+        if (currentState().isCreatingSession || previewHandedOff.get() || !retryMutex.tryLock()) return
         try {
+            updateState { it.copy(previewState = PreviewState.Buffering, errorMessage = null) }
+            preview.pause()
             preview.prepare(song.id.toString())
+            if (!previewHandedOff.get() && !currentState().isCreatingSession) {
+                applyLatestTuning(tuningRevision.get())
+                preview.play()
+            }
             refreshReadiness()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            publishLoadFailure()
+            updateState { it.copy(previewState = PreviewState.Error("试听加载失败，请重试")) }
+        } finally {
+            retryMutex.unlock()
         }
     }
 

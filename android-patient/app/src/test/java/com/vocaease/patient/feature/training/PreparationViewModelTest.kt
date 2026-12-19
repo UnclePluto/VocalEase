@@ -5,6 +5,7 @@ import com.vocaease.patient.core.database.StaleAccountScopeException
 import com.vocaease.patient.core.database.PreparationDraftStatus
 import com.vocaease.patient.core.media.PreviewState
 import com.vocaease.patient.core.media.PreviewSession
+import com.vocaease.patient.core.media.PlaybackTuning
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
@@ -21,6 +22,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PreparationViewModelTest {
+    @Test fun rapidPitchTapsUpdateThePanelButApplyOnlyTheLastPitch() = runBlocking {
+        val preview = FakePreviewSession()
+        val model = viewModel(FakePreparationStore(), FakeSessionCreator { createdSession() }, preview = preview)
+        model.load()
+        preview.emit(PreviewState.Playing)
+        val taps = listOf(-1, -2, -3, -2).map { pitch ->
+            async(Dispatchers.Unconfined) { model.setTuning(PlaybackTuning(pitch)) }.also {
+                assertEquals(pitch, model.state.value.tuning.semitones)
+            }
+        }
+        taps.forEach { it.await() }
+        assertEquals(listOf(PlaybackTuning(-2)), preview.applied)
+        assertEquals(PreviewState.Playing, preview.state.value)
+    }
+
+    @Test fun retryStartsThePreparedPreviewWithoutASecondTap() = runBlocking {
+        val preview = FakePreviewSession()
+        val model = viewModel(FakePreparationStore(), FakeSessionCreator { createdSession() }, preview = preview)
+        model.load()
+        preview.emit(PreviewState.Error("试听加载失败，请重试"))
+        model.retryPreview()
+        assertEquals(1, preview.playCount)
+    }
+
     @Test fun endedPreviewRemainsEligibleForTrainingAndCanReplayFromStart() = runBlocking {
         val preview = FakePreviewSession()
         val model = viewModel(FakePreparationStore(), FakeSessionCreator { createdSession() }, preview = preview)
@@ -537,10 +562,20 @@ private class FakePreviewSession(
     var awaitReleasedCount = 0
     var rewindCount = 0
     private var position = 4_321L
+    var playCount = 0
+    val applied = mutableListOf<PlaybackTuning>()
+    override val tuning = MutableStateFlow(PlaybackTuning())
+    override suspend fun setTuning(value: PlaybackTuning): Boolean {
+        applied += value
+        tuning.value = value
+        return true
+    }
     override val state: StateFlow<PreviewState> = mutableState
     override val currentPositionMillis: Long get() = position
-    override suspend fun prepare(songId: String) = Unit
-    override suspend fun play(): Boolean = true
+    override suspend fun prepare(songId: String) {
+        if (state.value is PreviewState.Error) emit(PreviewState.Buffered)
+    }
+    override suspend fun play(): Boolean { playCount++; return true }
     override suspend fun pause(): Boolean = true
     override suspend fun rewindToStart(): Boolean {
         rewindCount += 1

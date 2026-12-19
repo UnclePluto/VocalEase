@@ -21,6 +21,32 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PreviewPlayerTest {
+    @Test fun pitchChangeFailureRestartsOnceAtTheSamePositionAndPauseCanCancelResume() = runBlocking {
+        for (pause in listOf(false, true)) {
+            val engine = FakePreviewEngine()
+            val player = PreviewPlayer(engine, PreviewGrantSource { PreviewGrant("https://private.invalid/track", Instant.MAX) })
+            try {
+                player.prepare(SONG_ID)
+                engine.emit(PreviewEngineEvent.Ready)
+                awaitCondition { player.state.value == PreviewState.Buffered }
+                assertTrue(player.play())
+                engine.position = 37_000
+                assertTrue(player.setTuning(PlaybackTuning(-2)))
+                engine.emit(PreviewEngineEvent.PlaybackError)
+                awaitCondition { engine.loadedUrls.size == 2 || player.state.value is PreviewState.Error }
+                assertEquals(listOf(37_000L), engine.seeks)
+                if (pause) assertTrue(player.pause())
+                engine.emit(PreviewEngineEvent.Ready)
+                awaitCondition { player.state.value == if (pause) PreviewState.Buffered else PreviewState.Playing }
+                assertEquals(if (pause) 1 else 2, engine.playCount)
+                assertEquals(PlaybackTuning(-2), player.tuning.value)
+                engine.emit(PreviewEngineEvent.PlaybackError)
+                awaitCondition { player.state.value is PreviewState.Error }
+                assertEquals(2, engine.loadedUrls.size)
+            } finally { player.release(); player.awaitReleased() }
+        }
+    }
+
     @Test fun staggeredQuarterSecondUpdatesDoNotCreateFalseDriftBetweenSynchronizedTracks() {
         // 两条音轨每 250ms 报告一次硬件位置，采样相位相差 200ms。
         var original = PlaybackPositionSample(4_728, 0, 1f)

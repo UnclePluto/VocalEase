@@ -28,6 +28,47 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SongPreviewSessionTest {
+    @Test fun aFailedStreamCanBeRetriedAndRetunedWhilePlaying() = runBlocking<Unit> {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        MockWebServer().use { server ->
+            // HTTP 错误可能由 Media3 内部重试。第一份音频始终损坏，重试才返回可解码内容。
+            val audio = tone(220)
+            val healthy = java.util.concurrent.atomic.AtomicBoolean(false)
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest) =
+                    MockResponse().setHeader("Content-Type", "audio/wav")
+                        .setBody(Buffer().write(if (healthy.get()) audio else ByteArray(16_384)))
+            }
+            server.start()
+            val engine = withContext(Dispatchers.Main) { ExoPreviewEngine(context) }
+            val url = server.url("/retry.wav").toString()
+            val session = PreviewPlayer(engine, PreviewGrantSource { PreviewGrant(url, Instant.MAX) })
+            try {
+                session.prepare("retry")
+                withTimeout(10_000) { session.state.first { it is PreviewState.Error } }
+                val failedRequests = server.requestCount
+                healthy.set(true)
+                session.prepare("retry")
+                withTimeout(10_000) { session.state.first { it == PreviewState.Buffered } }
+                assertTrue(session.play())
+                for (pitch in listOf(-1, -2, -3, -4, -5, -6, -5, -4, -3, -2, -1, 0)) {
+                    assertTrue(session.setTuning(PlaybackTuning(pitch)))
+                    delay(90)
+                }
+                val before = session.currentPositionMillis
+                delay(900)
+                assertEquals(PreviewState.Playing, session.state.value)
+                assertTrue(session.currentPositionMillis - before > 400)
+                assertTrue(session.pause())
+                assertTrue(session.play())
+                assertEquals(failedRequests + 1, server.requestCount)
+            } finally {
+                session.release()
+                session.awaitReleased()
+            }
+        }
+    }
+
     @Test fun smallBackwardCorrectionReusesRecentlyPlayedAudio() = runBlocking<Unit> {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val audio = tone(220)
