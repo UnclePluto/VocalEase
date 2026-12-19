@@ -14,6 +14,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -100,10 +101,13 @@ class AppUpdateManager(context: Context, baseUrl: String) : AutoCloseable {
                 catch (failure: Exception) { target.delete(); throw failure }
                 readyFile = target
                 mutableState.update { it.copy(phase = UpdatePhase.READY, release = release, progress = 100, message = null) }
-            } catch (cancelled: CancellationException) {
-                mutableState.update { it.copy(phase = UpdatePhase.AVAILABLE, progress = 0, message = "下载已取消") }
-                throw cancelled
             } catch (failure: Exception) {
+                // 中断阻塞中的读取时，OkHttp 也可能先抛出 SocketException。
+                if (failure is CancellationException || !isActive) {
+                    mutableState.update { it.copy(phase = UpdatePhase.AVAILABLE, progress = 0, message = "下载已取消") }
+                    if (failure is CancellationException) throw failure
+                    return@launch
+                }
                 readyFile = null
                 mutableState.update { it.copy(phase = UpdatePhase.FAILED, message = failure.message ?: "下载更新失败，请重试") }
             }
@@ -111,8 +115,8 @@ class AppUpdateManager(context: Context, baseUrl: String) : AutoCloseable {
     }
 
     fun cancelDownload() {
-        repository.cancelDownload()
         downloadJob?.cancel()
+        repository.cancelDownload()
     }
 
     fun install(context: Context) {
@@ -141,7 +145,7 @@ class AppUpdateManager(context: Context, baseUrl: String) : AutoCloseable {
     }
 
     override fun close() {
-        repository.cancelDownload()
         scope.cancel()
+        repository.cancelDownload()
     }
 }
