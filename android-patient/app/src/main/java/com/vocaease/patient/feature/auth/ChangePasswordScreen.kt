@@ -1,12 +1,9 @@
 package com.vocaease.patient.feature.auth
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -19,7 +16,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -34,13 +33,14 @@ fun ChangePasswordScreen(
     var oldPassword by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     val loading = operation == AuthOperationState.Loading
+    val focusManager = LocalFocusManager.current
+    fun submit() {
+        if (loading) return
+        focusManager.clearFocus()
+        onChangePassword(oldPassword, newPassword)
+    }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 40.dp),
-        verticalArrangement = Arrangement.Center,
-    ) {
+    AuthForm(modifier) {
         Text("首次登录，请修改密码", style = MaterialTheme.typography.headlineSmall)
         Spacer(Modifier.height(24.dp))
         PasswordField(
@@ -57,6 +57,7 @@ fun ChangePasswordScreen(
             label = "新密码",
             enabled = !loading,
             tag = "change-new-password",
+            onDone = ::submit,
         )
         if (operation is AuthOperationState.Error) {
             Spacer(Modifier.height(8.dp))
@@ -68,7 +69,7 @@ fun ChangePasswordScreen(
         }
         Spacer(Modifier.height(20.dp))
         Button(
-            onClick = { onChangePassword(oldPassword, newPassword) },
+            onClick = ::submit,
             enabled = !loading,
             modifier = Modifier
                 .fillMaxWidth()
@@ -94,6 +95,7 @@ private fun PasswordField(
     label: String,
     enabled: Boolean,
     tag: String,
+    onDone: (() -> Unit)? = null,
 ) {
     OutlinedTextField(
         value = value,
@@ -102,7 +104,11 @@ private fun PasswordField(
         singleLine = true,
         enabled = enabled,
         visualTransformation = PasswordVisualTransformation(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Password,
+            imeAction = if (onDone == null) ImeAction.Next else ImeAction.Done,
+        ),
+        keyboardActions = KeyboardActions(onDone = { onDone?.invoke() }),
         modifier = Modifier
             .fillMaxWidth()
             .testTag(tag),

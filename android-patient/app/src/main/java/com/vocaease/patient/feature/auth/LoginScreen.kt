@@ -1,12 +1,9 @@
 package com.vocaease.patient.feature.auth
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -20,7 +17,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -36,13 +35,14 @@ fun LoginScreen(
     var loginId by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     val loading = operation == AuthOperationState.Loading
+    val focusManager = LocalFocusManager.current
+    fun submit() {
+        if (loading) return
+        focusManager.clearFocus()
+        onLogin(loginId, password)
+    }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 40.dp),
-        verticalArrangement = Arrangement.Center,
-    ) {
+    AuthForm(modifier) {
         Text("登录", style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(24.dp))
         notice?.let {
@@ -55,7 +55,7 @@ fun LoginScreen(
             label = { Text("手机号") },
             singleLine = true,
             enabled = !loading,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Next),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("login-id"),
@@ -68,7 +68,8 @@ fun LoginScreen(
             singleLine = true,
             enabled = !loading,
             visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { submit() }),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("login-password"),
@@ -83,7 +84,7 @@ fun LoginScreen(
         }
         Spacer(Modifier.height(20.dp))
         Button(
-            onClick = { onLogin(loginId, password) },
+            onClick = ::submit,
             enabled = !loading,
             modifier = Modifier
                 .fillMaxWidth()

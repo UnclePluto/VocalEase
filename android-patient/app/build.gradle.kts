@@ -30,8 +30,8 @@ android {
         applicationId = "com.vocaease.patient"
         minSdk = 29
         targetSdk = 36
-        versionCode = providers.gradleProperty("vocaeaseVersionCode").orElse("9").get().toInt()
-        versionName = providers.gradleProperty("vocaeaseVersionName").orElse("1.1.3").get()
+        versionCode = providers.gradleProperty("vocaeaseVersionCode").orElse("10").get().toInt()
+        versionName = providers.gradleProperty("vocaeaseVersionName").orElse("1.1.4").get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("int", "MIN_SUPPORTED_API", "29")
     }

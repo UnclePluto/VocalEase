@@ -12,18 +12,58 @@ import kotlin.math.PI
 import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SongPreviewSessionTest {
+    @Test fun smallBackwardCorrectionReusesRecentlyPlayedAudio() = runBlocking<Unit> {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val audio = tone(220)
+        MockWebServer().use { server ->
+            // 两次应答都可播放，以实际请求数判断是否重新下载了刚播过的片段。
+            repeat(2) {
+                server.enqueue(MockResponse().setHeader("Content-Type", "audio/wav")
+                    .setBody(Buffer().write(audio)))
+            }
+            server.start()
+            val engine = withContext(Dispatchers.Main) { ExoPreviewEngine(context) }
+            val events = Channel<PreviewEngineEvent>(Channel.UNLIMITED)
+            engine.setListener { events.send(it) }
+            suspend fun awaitReady() = withTimeout(10_000) {
+                while (events.receive() != PreviewEngineEvent.Ready) Unit
+            }
+            try {
+                engine.load(server.url("/audio.wav").toString())
+                awaitReady()
+                engine.play()
+                withTimeout(10_000) {
+                    while (engine.currentPositionMillis < 2_000) delay(25)
+                }
+                engine.pauseAndAwait()
+                val before = server.requestCount
+                val target = engine.currentPositionMillis - 800
+                engine.seekTo(target)
+                awaitReady()
+                assertTrue(kotlin.math.abs(target - engine.currentPositionMillis) < 80)
+                assertEquals("对齐刚播放的片段不应再次请求网络", before, server.requestCount)
+            } finally {
+                engine.releaseAndAwait()
+            }
+        }
+    }
+
     @Test fun switchingPreparedTracksKeepsPlayingWithoutFetchingOrBuffering() = runBlocking<Unit> {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val original = File.createTempFile("original-", ".wav", context.cacheDir)

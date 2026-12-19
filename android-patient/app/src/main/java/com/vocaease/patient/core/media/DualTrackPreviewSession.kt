@@ -3,6 +3,7 @@ package com.vocaease.patient.core.media
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -164,25 +165,45 @@ class DualTrackPreviewSession(
             switching.set(next)
             next
         }
-        val target = track(mode).session
+        val destination = track(mode)
+        val target = destination.session
         var step = 0
+        var sought = false
+        val started = TimeSource.Monotonic.markNow()
         try {
-            // 对齐 seek 或变速可能让静音轨短暂退回 Buffering。给它 250ms 恢复，
-            // 另留 50ms 做淡入淡出。等待和渐变间隔都在控制锁外，暂停、停止可抢占。
-            withTimeoutOrNull(300L) {
+            // 仅本次主动定位时延长等待。等待和淡入淡出都在控制锁外，暂停可抢占。
+            withTimeoutOrNull(SEEK_TIMEOUT_MS) {
                 var result: Boolean? = null
                 while (result == null) {
                     result = operations.withLock {
                         if (closed.get() || generation != switchGeneration.get()) return@withLock false
-                        val active = track(selected.value).session
+                        if (!sought && started.elapsedNow().inWholeMilliseconds >= SWITCH_TIMEOUT_MS) return@withLock false
+                        val source = track(selected.value)
+                        val active = source.session
                         val state = active.state.value
                         if (terminal(state) || terminal(target.state.value) ||
                             state == PreviewState.Idle || target.state.value == PreviewState.Idle) return@withLock false
-                        if (step == 0 && ready(state) && target.state.value == state) alignInactiveTrack()
-                        if (!ready(state) || target.state.value != state || active.state.value != state) {
+                        // 先按正常容差准入。两轨独立采样，淡入后留一个采样周期的
+                        // 回差，避免相邻采样在阈值两侧反复重置音量。
+                        val playing = state == PreviewState.Playing
+                        val tolerance = when {
+                            !playing -> MAX_DRIFT_MS
+                            step == 0 -> MAX_RECOVERY_DRIFT_MS
+                            else -> MAX_RECOVERY_DRIFT_MS + POSITION_SAMPLE_INTERVAL_MS
+                        }
+                        val misaligned = sought && abs(active.currentPositionMillis - target.currentPositionMillis) > tolerance
+                        // 播放器状态通过协程异步传递。定位后还需核对主线程上的实际状态。
+                        if (!ready(state) || target.state.value != state || active.state.value != state || misaligned ||
+                            !source.engine.isReadyForSwitch(playing) || !destination.engine.isReadyForSwitch(playing)
+                        ) {
                             if (step > 0) applyVolumes()
                             step = 0
-                        } else if (step == 5) {
+                        } else if (step == 0 && !sought && alignInactiveTrack()) {
+                            // Media3 先报告目标位置，后异步缓冲。每次点击仅定位一次，
+                            // 避免把缓冲期间主轨前进的距离当成新的定位请求。
+                            sought = true
+                        } else if (state == PreviewState.Buffered || step == 5) {
+                            positionFloor.updateAndGet { maxOf(it, active.currentPositionMillis) }
                             selected.value = mode
                             return@withLock true
                         } else {
@@ -243,7 +264,7 @@ class DualTrackPreviewSession(
         }
     }
 
-    private fun alignInactiveTrack(background: BackgroundAlignment? = null) {
+    private fun alignInactiveTrack(background: BackgroundAlignment? = null): Boolean {
         val active = track(mode.value)
         val inactive = otherTrack()
         if (background != null && (
@@ -252,13 +273,14 @@ class DualTrackPreviewSession(
             )
         ) {
             background.shouldSeek(null)
-            return
+            return false
         }
-        if (!ready(inactive.session.state.value)) return
+        if (!ready(inactive.session.state.value)) return false
         val difference = active.session.currentPositionMillis - inactive.session.currentPositionMillis
         // 点击切换仍按歌曲时间立即对齐。将差值加到媒体物理位置，保留伴奏校准偏移。
         val needsSeek = background?.shouldSeek(difference) ?: (abs(difference) > MAX_DRIFT_MS)
         if (needsSeek) inactive.engine.seekTo((inactive.engine.currentPositionMillis + difference).coerceAtLeast(0))
+        return needsSeek
     }
 
     /**
@@ -291,7 +313,11 @@ class DualTrackPreviewSession(
     }
 
     private companion object {
+        const val SWITCH_TIMEOUT_MS = 300L
+        const val SEEK_TIMEOUT_MS = 1_200L
         const val MAX_DRIFT_MS = 80L
+        // 仅在播放中定位刚恢复时留出额外 40ms，日常校准阈值不变。
+        const val MAX_RECOVERY_DRIFT_MS = 120L
         const val ALIGNMENT_INTERVAL_MS = 100L
         const val STABLE_PERIOD_MS = 3_000L
     }

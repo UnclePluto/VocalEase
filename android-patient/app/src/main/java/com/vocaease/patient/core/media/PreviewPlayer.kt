@@ -5,6 +5,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import com.vocaease.patient.core.network.NetworkContractException
 import java.io.IOException
@@ -64,6 +65,8 @@ sealed interface PreviewEngineEvent {
 
 interface PreviewEngine {
     fun setVolume(volume: Float) = Unit
+    @androidx.annotation.MainThread
+    fun isReadyForSwitch(playing: Boolean): Boolean = true
     suspend fun setTuning(value: PlaybackTuning): Boolean = false
     val currentPositionMillis: Long
     fun setListener(listener: suspend (PreviewEngineEvent) -> Unit)
@@ -619,12 +622,16 @@ internal data class PlaybackPositionSample(
     }
 }
 
-private const val POSITION_SAMPLE_INTERVAL_MS = 50L
+internal const val POSITION_SAMPLE_INTERVAL_MS = 50L
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class ExoPreviewEngine(context: Context) : PreviewEngine {
     private val engineJob = SupervisorJob()
     private val scope = CoroutineScope(engineJob + Dispatchers.Main.immediate)
-    private val player = ExoPlayer.Builder(context.applicationContext).build()
+    // 静音轨略超前时可直接回到刚播放的片段，避免重新请求远程音频。
+    private val player = ExoPlayer.Builder(context.applicationContext)
+        .setLoadControl(DefaultLoadControl.Builder().setBackBuffer(2_000, false).build())
+        .build()
     @Volatile
     private var position = PlaybackPositionSample(0)
     private fun capturePosition(playing: Boolean = player.isPlaying) {
@@ -680,6 +687,10 @@ class ExoPreviewEngine(context: Context) : PreviewEngine {
 
     override val currentPositionMillis: Long
         get() = position.positionAt(System.nanoTime())
+
+    @androidx.annotation.MainThread
+    override fun isReadyForSwitch(playing: Boolean): Boolean =
+        player.playbackState == Player.STATE_READY && player.isPlaying == playing
 
     override fun setVolume(volume: Float) {
         scope.launch { player.volume = volume.coerceIn(0f, 1f) }

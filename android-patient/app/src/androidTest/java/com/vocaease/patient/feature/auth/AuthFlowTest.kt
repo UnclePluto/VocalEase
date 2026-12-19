@@ -3,12 +3,26 @@ package com.vocaease.patient.feature.auth
 import android.content.Context
 import android.security.keystore.KeyProperties
 import android.system.Os
+import android.view.WindowManager.LayoutParams
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.hasImeAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.vocaease.patient.core.network.dto.AccountRole
@@ -178,6 +192,90 @@ class AuthFlowTest {
         composeRule.onNodeWithTag("login-submit").assertExists()
         composeRule.onNodeWithText("账号由医生创建，如需帮助请联系医生").assertExists()
         composeRule.onNodeWithText("注册").assertDoesNotExist()
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun 认证期间窗口随键盘缩放且离页还原原有设置() {
+        val window = composeRule.activity.window
+        val initial = LayoutParams.SOFT_INPUT_ADJUST_PAN or LayoutParams.SOFT_INPUT_STATE_HIDDEN
+        composeRule.runOnUiThread { window.setSoftInputMode(initial) }
+        val authenticating = mutableStateOf(true)
+        composeRule.setContent {
+            if (authenticating.value) LoginScreen(AuthOperationState.Idle, onLogin = { _, _ -> })
+        }
+
+        composeRule.runOnIdle {
+            assertEquals(
+                LayoutParams.SOFT_INPUT_ADJUST_RESIZE or LayoutParams.SOFT_INPUT_STATE_HIDDEN,
+                window.attributes.softInputMode,
+            )
+            authenticating.value = false
+        }
+        composeRule.runOnIdle { assertEquals(initial, window.attributes.softInputMode) }
+    }
+
+    @Test
+    fun 登录键盘下一步聚焦密码且完成只提交一次() {
+        val submissions = mutableListOf<Pair<String, String>>()
+        composeRule.setContent {
+            LoginScreen(AuthOperationState.Idle, onLogin = { id, password -> submissions.add(id to password) })
+        }
+
+        val phone = composeRule.onNodeWithTag("login-id")
+        val password = composeRule.onNodeWithTag("login-password")
+        phone.performTextInput("12345")
+        phone.assert(hasImeAction(ImeAction.Next)).performImeAction()
+        password.assertIsFocused().performTextInput("example")
+        password.assert(hasImeAction(ImeAction.Done)).performImeAction()
+
+        password.assertIsNotFocused()
+        assertEquals(listOf("12345" to "example"), submissions)
+    }
+
+    @Test
+    fun 首次改密键盘下一步聚焦新密码且完成只提交一次() {
+        val submissions = mutableListOf<Pair<String, String>>()
+        composeRule.setContent {
+            ChangePasswordScreen(AuthOperationState.Idle, onChangePassword = { old, new -> submissions.add(old to new) })
+        }
+
+        val oldPassword = composeRule.onNodeWithTag("change-old-password")
+        val newPassword = composeRule.onNodeWithTag("change-new-password")
+        oldPassword.performTextInput("before")
+        oldPassword.assert(hasImeAction(ImeAction.Next)).performImeAction()
+        newPassword.assertIsFocused().performTextInput("after")
+        newPassword.assert(hasImeAction(ImeAction.Done)).performImeAction()
+
+        newPassword.assertIsNotFocused()
+        assertEquals(listOf("before" to "after"), submissions)
+    }
+
+    @Test
+    fun 登录可用高度不足时仍能滚动到完整按钮() {
+        composeRule.setContent {
+            LoginScreen(
+                operation = AuthOperationState.Error("请检查手机号和密码"),
+                onLogin = { _, _ -> },
+                modifier = Modifier.height(220.dp),
+                notice = "请重新登录",
+            )
+        }
+
+        composeRule.onNodeWithTag("login-submit").performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun 首次改密可用高度不足时仍能滚动到完整按钮() {
+        composeRule.setContent {
+            ChangePasswordScreen(
+                operation = AuthOperationState.Error("请检查原密码"),
+                onChangePassword = { _, _ -> },
+                modifier = Modifier.height(220.dp),
+            )
+        }
+
+        composeRule.onNodeWithTag("change-password-submit").performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp)
     }
 
     @Test
