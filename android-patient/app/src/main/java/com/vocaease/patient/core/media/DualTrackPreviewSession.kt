@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -149,11 +150,53 @@ class DualTrackPreviewSession(
         }
     }
 
-    private fun invalidateSwitch(): Long {
+    // 只调整静音引擎，用户设置及录制时间锚点始终读取 session.tuning。
+    private var accelerated: Track? = null
+
+    private suspend fun restoreSpeed() {
+        val track = accelerated ?: return
+        if (track.engine.setTuning(track.session.tuning.value)) accelerated = null
+    }
+
+    private suspend fun invalidateSwitch(): Long {
         val generation = switchGeneration.incrementAndGet()
         switching.set(0)
         applyVolumes()
+        restoreSpeed()
         return generation
+    }
+
+    private inner class MutedRecovery(private val destination: Track) {
+        private var lagSince: Long? = null
+        private var attempted = false
+        private var settleUntil = 0L
+
+        suspend fun waiting(lag: Long, now: Long): Boolean {
+            if (accelerated != null) {
+                if (lag <= 60L) {
+                    restoreSpeed()
+                    settleUntil = now + POSITION_SAMPLE_INTERVAL_MS
+                }
+                return true
+            }
+            if (attempted) return now < settleUntil
+            // 定位后连续两次采样仍落后才追赶。大幅错位交给超时保护。
+            if (lag <= MAX_RECOVERY_DRIFT_MS || lag > 400L) {
+                lagSince = null
+                return false
+            }
+            val start = lagSince ?: now.also { lagSince = it }
+            if (now - start >= 2 * POSITION_SAMPLE_INTERVAL_MS) {
+                attempted = true
+                val user = destination.session.tuning.value
+                val faster = user.copy(speed = (user.speed + .4f).coerceAtMost(2f))
+                if (faster != user) {
+                    accelerated = destination
+                    if (!destination.engine.setTuning(faster)) restoreSpeed()
+                }
+            }
+            return true
+        }
     }
 
     override suspend fun switchMode(mode: SongPlaybackMode): Boolean = withContext(dispatcher) {
@@ -162,10 +205,12 @@ class DualTrackPreviewSession(
             if (closed.get()) return@withContext false
             val next = invalidateSwitch()
             if (selected.value == mode) return@withContext true
+            if (accelerated != null) return@withContext false
             switching.set(next)
             next
         }
         val destination = track(mode)
+        val recovery = MutedRecovery(destination)
         val target = destination.session
         var step = 0
         var sought = false
@@ -191,11 +236,13 @@ class DualTrackPreviewSession(
                             step == 0 -> MAX_RECOVERY_DRIFT_MS
                             else -> MAX_RECOVERY_DRIFT_MS + POSITION_SAMPLE_INTERVAL_MS
                         }
-                        val misaligned = sought && abs(active.currentPositionMillis - target.currentPositionMillis) > tolerance
+                        val lag = if (sought) active.currentPositionMillis - target.currentPositionMillis else 0L
+                        val bothReady = ready(state) && target.state.value == state && active.state.value == state &&
+                            source.engine.isReadyForSwitch(playing) && destination.engine.isReadyForSwitch(playing)
+                        val recovering = bothReady && playing && sought && step == 0 &&
+                            recovery.waiting(lag, started.elapsedNow().inWholeMilliseconds)
                         // 播放器状态通过协程异步传递。定位后还需核对主线程上的实际状态。
-                        if (!ready(state) || target.state.value != state || active.state.value != state || misaligned ||
-                            !source.engine.isReadyForSwitch(playing) || !destination.engine.isReadyForSwitch(playing)
-                        ) {
+                        if (!bothReady || recovering || accelerated != null || abs(lag) > tolerance) {
                             if (step > 0) applyVolumes()
                             step = 0
                         } else if (step == 0 && !sought && alignInactiveTrack()) {
@@ -219,8 +266,15 @@ class DualTrackPreviewSession(
             } == true
         } finally {
             // 只有本次请求还持有音量控制权时才能复位，避免覆盖随后点击的新模式。
-            switching.compareAndSet(generation, 0)
-            if (!closed.get() && generation == switchGeneration.get()) applyVolumes()
+            withContext(NonCancellable) {
+                operations.withLock {
+                    switching.compareAndSet(generation, 0)
+                    if (!closed.get() && generation == switchGeneration.get()) {
+                        applyVolumes()
+                        restoreSpeed()
+                    }
+                }
+            }
         }
     }
 
@@ -254,12 +308,14 @@ class DualTrackPreviewSession(
     override suspend fun setTuning(value: PlaybackTuning): Boolean = withContext(dispatcher) {
         operations.withLock {
             if (closed.get()) return@withLock false
+            if (switching.get() != 0L) invalidateSwitch()
             val previous = tuning.value
             if (!original.session.setTuning(value)) return@withLock false
             if (!accompaniment.session.setTuning(value)) {
                 original.session.setTuning(previous)
                 return@withLock false
             }
+            accelerated = null
             true
         }
     }

@@ -167,6 +167,78 @@ class DualTrackPreviewSessionTest {
         } finally { player.release() }
     }
 
+    @Test fun reverseCatchesUpOnlyTheMutedEngineAndRestoresUserTuningBeforeFadeIn() = runBlocking<Unit> {
+        val original = FakeTrack()
+        val backing = FakeTrack()
+        val player = DualTrackPreviewSession(original.track, backing.track, Dispatchers.Unconfined)
+        val user = PlaybackTuning(1, .9f)
+        val faster = user.copy(speed = 1.3f)
+        try {
+            player.prepare("song")
+            assertTrue(player.setTuning(user))
+            assertTrue(player.play())
+            assertTrue(player.switchMode(SongPlaybackMode.ACCOMPANIMENT))
+            backing.engine.position = 8_000
+            original.engine.position = 7_720
+            original.engine.onSeek = { original.engine.position = 7_760 }
+            val firstAudibleTuning = CompletableDeferred<PlaybackTuning?>()
+            original.engine.onVolume = { gain ->
+                if (gain > 0f) firstAudibleTuning.complete(original.engine.appliedTunings.lastOrNull())
+            }
+            val switching = async(Dispatchers.Unconfined) { player.switchMode(SongPlaybackMode.ORIGINAL) }
+            assertEquals(faster, kotlinx.coroutines.withTimeout(800) { original.engine.firstTuning.await() })
+            assertEquals(0f, original.engine.gain)
+            assertEquals(1f, backing.engine.gain)
+            assertEquals(user, player.tuning.value)
+            assertEquals(user, backing.session.tuning.value)
+            // 追到仅剩 60ms 偏差时，恢复用户参数后才能听到原唱。
+            original.engine.position = 7_940
+            assertTrue(switching.await())
+            assertEquals(user, kotlinx.coroutines.withTimeout(500) { firstAudibleTuning.await() })
+            assertEquals(listOf(faster, user), original.engine.appliedTunings)
+            assertTrue(backing.engine.appliedTunings.isEmpty())
+            assertEquals(1, original.engine.seekCount)
+            assertEquals(0, backing.engine.seekCount)
+            assertEquals(user, player.tuning.value)
+            assertEquals(SongPlaybackMode.ORIGINAL, player.activeMode.value)
+        } finally { player.release() }
+    }
+
+    @Test fun interruptingMutedCatchUpRestoresSpeedBeforeTheNextOperation() = runBlocking<Unit> {
+        for (interruption in listOf("暂停", "重新选择原唱", "取消")) {
+            val original = FakeTrack()
+            val backing = FakeTrack()
+            val player = DualTrackPreviewSession(original.track, backing.track, Dispatchers.Unconfined)
+            val user = PlaybackTuning(1, 1.9f)
+            val capped = user.copy(speed = 2f)
+            try {
+                player.prepare("song")
+                assertTrue(player.setTuning(user))
+                assertTrue(player.play())
+                original.engine.position = 8_000
+                backing.engine.position = 7_720
+                backing.engine.onSeek = { backing.engine.position = 7_760 }
+                val switching = async(Dispatchers.Unconfined) { player.switchMode(SongPlaybackMode.ACCOMPANIMENT) }
+                assertEquals(capped, kotlinx.coroutines.withTimeout(800) { backing.engine.firstTuning.await() })
+                when (interruption) {
+                    "暂停" -> assertTrue(player.pause())
+                    "重新选择原唱" -> assertTrue(player.switchMode(SongPlaybackMode.ORIGINAL))
+                    else -> { switching.cancel(); switching.join() }
+                }
+                assertEquals(interruption, listOf(capped, user), backing.engine.appliedTunings)
+                if (!switching.isCancelled) assertFalse(switching.await())
+                assertEquals(interruption, listOf(capped, user), backing.engine.appliedTunings)
+                assertEquals(1, backing.engine.seekCount)
+                assertTrue(original.engine.appliedTunings.isEmpty())
+                assertEquals(user, backing.session.tuning.value)
+                assertEquals(user, player.tuning.value)
+                assertEquals(SongPlaybackMode.ORIGINAL, player.activeMode.value)
+                assertEquals(1f, original.engine.gain)
+                assertEquals(0f, backing.engine.gain)
+            } finally { player.release() }
+        }
+    }
+
     @Test fun reverseWithHalfASecondOfResidualLagKeepsTheBackingAudible() = runBlocking<Unit> {
         val original = FakeTrack()
         val backing = FakeTrack()
@@ -184,6 +256,8 @@ class DualTrackPreviewSessionTest {
             original.engine.position = backing.engine.position - 500
             original.session.state.value = PreviewState.Playing
             assertFalse(switching.await())
+            assertTrue(original.engine.appliedTunings.isEmpty())
+            assertEquals(1, original.engine.seekCount)
             assertEquals(SongPlaybackMode.ACCOMPANIMENT, player.activeMode.value)
             assertEquals(0f, original.engine.gain)
             assertEquals(1f, backing.engine.gain)
@@ -427,7 +501,14 @@ class DualTrackPreviewSessionTest {
     private class FakeEngine : PreviewEngine {
         var rendererReady = true
         override fun isReadyForSwitch(playing: Boolean) = rendererReady
-        var position = 0L
+        @Volatile var position = 0L
+        val firstTuning = CompletableDeferred<PlaybackTuning>()
+        val appliedTunings = java.util.concurrent.CopyOnWriteArrayList<PlaybackTuning>()
+        override suspend fun setTuning(value: PlaybackTuning): Boolean {
+            appliedTunings.add(value)
+            firstTuning.complete(value)
+            return true
+        }
         var seekCount = 0
         var gain = 1f
         var onVolume: (Float) -> Unit = {}

@@ -613,16 +613,26 @@ internal data class PlaybackPositionSample(
     val observedNanos: Long = System.nanoTime(),
     val speed: Float = 0f,
     val durationMillis: Long = -1,
+    private val anchorMillis: Long = positionMillis,
 ) {
+    fun resample(raw: Long, nowNanos: Long, speed: Float, durationMillis: Long): PlaybackPositionSample {
+        // 部分设备约每 250ms 才更新一次硬件时钟。轮询读到同一位置时，沿用
+        // 上次预测的进度。暂停、缓冲、重新加载和显式定位都从实际位置重新开始。
+        val next = if (speed > 0f && this.speed > 0f) maxOf(raw, positionAt(nowNanos)) else raw
+        return PlaybackPositionSample(raw, nowNanos, speed, durationMillis, next)
+    }
+
     fun positionAt(nowNanos: Long): Long {
         if (speed <= 0f) return positionMillis
         val elapsedMs = ((nowNanos - observedNanos) / 1_000_000L).coerceIn(0, POSITION_SAMPLE_INTERVAL_MS)
-        val estimate = positionMillis + (elapsedMs * speed).toLong()
+        val limit = positionMillis + (MAX_CLOCK_HOLD_MS * speed).toLong()
+        val estimate = (anchorMillis + (elapsedMs * speed).toLong()).coerceAtMost(limit)
         return if (durationMillis >= 0) estimate.coerceAtMost(durationMillis) else estimate
     }
 }
 
 internal const val POSITION_SAMPLE_INTERVAL_MS = 50L
+private const val MAX_CLOCK_HOLD_MS = 300L
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class ExoPreviewEngine(context: Context) : PreviewEngine {
@@ -635,8 +645,9 @@ class ExoPreviewEngine(context: Context) : PreviewEngine {
     @Volatile
     private var position = PlaybackPositionSample(0)
     private fun capturePosition(playing: Boolean = player.isPlaying) {
-        position = PlaybackPositionSample(
-            positionMillis = player.currentPosition.coerceAtLeast(0),
+        position = position.resample(
+            raw = player.currentPosition.coerceAtLeast(0),
+            nowNanos = System.nanoTime(),
             speed = if (playing) player.playbackParameters.speed else 0f,
             durationMillis = player.duration,
         )

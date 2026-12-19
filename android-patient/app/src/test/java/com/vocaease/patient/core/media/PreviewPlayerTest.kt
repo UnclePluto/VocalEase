@@ -21,6 +21,33 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PreviewPlayerTest {
+    @Test fun staggeredQuarterSecondUpdatesDoNotCreateFalseDriftBetweenSynchronizedTracks() {
+        // 两条音轨每 250ms 报告一次硬件位置，采样相位相差 200ms。
+        var original = PlaybackPositionSample(4_728, 0, 1f)
+        var backing = PlaybackPositionSample(4_528, 0, 1f)
+        for (ms in 50L..1_000L step 50) {
+            val now = ms * 1_000_000
+            val previous = original.positionAt(now)
+            original = original.resample(4_728 + ms / 250 * 250, now, 1f, -1)
+            backing = backing.resample(4_528 + (ms + 200) / 250 * 250, now, 1f, -1)
+            assertTrue("重新采样后进度倒退", original.positionAt(now) >= previous)
+            assertEquals("硬件读数交错不应触发下一次定位", original.positionAt(now), backing.positionAt(now))
+        }
+    }
+
+    @Test fun duplicateSamplesAreBoundedAndPauseOrSeekResetsTheClock() {
+        var sample = PlaybackPositionSample(1_000, 0, .9f)
+        for (ms in 50L..1_000L step 50) {
+            sample = sample.resample(1_000, ms * 1_000_000, .9f, -1)
+            if (ms == 200L) assertEquals(1_180L, sample.positionAt(ms * 1_000_000))
+        }
+        assertEquals(1_270L, sample.positionAt(2_000_000_000))
+        val paused = sample.resample(1_100, 2_000_000_000, 0f, -1)
+        assertEquals(1_100L, paused.positionAt(3_000_000_000))
+        val seek = PlaybackPositionSample(200).resample(200, 0, 1f, 210)
+        assertEquals(210L, seek.positionAt(50_000_000))
+    }
+
     @Test fun extrapolationIsSpeedAwareBoundedAndFrozenDuringPause() {
         val moving = PlaybackPositionSample(1000, 1_000_000_000, 1.5f)
         assertEquals(1030L, moving.positionAt(1_020_000_000))
