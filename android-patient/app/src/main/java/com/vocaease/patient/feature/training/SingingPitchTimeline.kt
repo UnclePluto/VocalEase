@@ -15,15 +15,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vocaease.patient.core.media.*
-import kotlin.math.abs
-import kotlin.math.round
 import kotlin.math.roundToInt
 
 fun songTimeAt(recordingMs: Long, anchors: List<PlaybackAnchor>): Long? {
@@ -41,7 +38,9 @@ internal fun SingingPitchTimeline(state: State<RecordingUiState>, modifier: Modi
 @Composable
 fun SingingPitchTimeline(state: RecordingUiState, modifier: Modifier = Modifier, onRetry: () -> Unit = {}) {
     val rawNotes = (state.referencePitch as? ReferencePitchState.Ready)?.notes ?: emptyList()
-    val guide = remember(rawNotes) { buildKaraokeGuide(rawNotes) }
+    val simplified = remember(rawNotes) { buildKaraokeGuide(rawNotes) }
+    val sparse = remember(simplified, state.totalDurationMillis) { sparseGuide(simplified, state.totalDurationMillis) }
+    val guide = if (sparse) emptyList() else simplified
     val notes = remember(guide, state.tuning.semitones) {
         if (state.tuning.semitones == 0) guide else guide.map { it.copy(midiNote = it.midiNote + state.tuning.semitones) }
     }
@@ -61,8 +60,21 @@ fun SingingPitchTimeline(state: RecordingUiState, modifier: Modifier = Modifier,
         karaokeFeedback(guide, state.pitchHistory, state.playbackAnchors, sample,
             sample.recordingMs, sampleSongMs ?: 0, sampleSongMs != null, state.tuning)
     }
+    val segmentStartMs = remember(state.playbackAnchors) {
+        val anchors = state.playbackAnchors
+        val last = anchors.lastOrNull()
+        var start = anchors.lastIndex
+        while (start > 0) {
+            val prior = anchors[start - 1]
+            if (!prior.playing || prior.segment != last?.segment || prior.track != last.track ||
+                prior.speed != last.speed || prior.pitchSemitones != last.pitchSemitones) break
+            start--
+        }
+        anchors.getOrNull(start)?.recordingMs ?: 0L
+    }
     val cue = singingPitchCue(notes, state.pitchHistory, sample, state.recordingDurationMillis,
-        state.playbackPositionMillis, playing, feedback.isMatching, sampleSongMs)
+        state.playbackPositionMillis, playing, feedback.isMatching, sampleSongMs,
+        feedback.matchedDurationMs, state.tuning.speed, segmentStartMs)
     val firstNoteMs = notes.firstOrNull()?.startMs
     // 只使用谱面实际显示的首音。判定线前方的音符一旦进入可视区就恢复横条。
     val showIntro = playing && cue.target == null && firstNoteMs != null && firstNoteMs > state.playbackPositionMillis &&
@@ -71,8 +83,8 @@ fun SingingPitchTimeline(state: RecordingUiState, modifier: Modifier = Modifier,
     val viewport = remember { PatientPitchViewport() }
     val range = phrase?.range ?: remember(state.pitchHistory) { viewport.update(state.pitchHistory) }
     val muted = Color(0xFF95ADA0)
-    val green = Color(0xFF36CB89)
-    val targetColor = Color(0xFFCAD8D0)
+    val green = Color(0xFF5CE6A5)
+    val targetColor = Color(0xFFDAE6ED)
     val patientHz = sample.frequencyHz?.takeIf { it.isFinite() && it > 0 && sample.confidence >= .85f }
 
     Column(modifier.testTag("singing-pitch-timeline")) {
@@ -80,12 +92,13 @@ fun SingingPitchTimeline(state: RecordingUiState, modifier: Modifier = Modifier,
             state.recordingState is RecordingState.Paused -> "休息一下，准备好后继续"
             state.recordingState is RecordingState.Countdown || state.recordingState === RecordingState.Starting -> "跟随横条，唱出目标音高"
             state.recordingState !is RecordingState.Recording -> "演唱已结束"
+            notes.isEmpty() -> if (lyrics.isEmpty()) "跟着音乐唱" else "跟着歌词唱"
             showIntro -> "听伴奏，准备第一句"
             phrase != null && state.playbackPositionMillis < phrase.notes.first().startMs ->
                 "${secondsUntilEntry(phrase.notes.first().startMs, state.playbackPositionMillis, state.tuning.speed)} 秒后进入本句"
             else -> cue.label
         }
-        PitchHeading(cue.detectedMidi?.roundToInt(), cue.target?.midiNote?.roundToInt(), label, matching)
+        PitchHeading(cue.detectedMidi?.roundToInt(), cue.target?.midiNote?.roundToInt(), label, matching, cue.close)
         if (showIntro) {
             IntroCountdown(
                 firstNoteMs = requireNotNull(firstNoteMs), positionMs = state.playbackPositionMillis,
@@ -93,7 +106,7 @@ fun SingingPitchTimeline(state: RecordingUiState, modifier: Modifier = Modifier,
             )
         } else Canvas(Modifier.fillMaxWidth().weight(1f).graphicsLayer {}.testTag("singing-pitch-canvas").semantics {
             contentDescription = patientHz?.let { "患者实时音高：${it.toInt()} Hz" } ?: "患者实时音高：静音或不稳定"
-            stateDescription = if (matching) "唱准，音符点亮" else "未命中，参考音符保持灰色"
+            stateDescription = if (matching) "跟上旋律，音符点亮" else label
         }) {
             val inset = 10.dp.toPx().coerceAtMost(size.width / 8f)
             val plotWidth = (size.width - inset * 2).coerceAtLeast(1f)
@@ -102,8 +115,8 @@ fun SingingPitchTimeline(state: RecordingUiState, modifier: Modifier = Modifier,
             val axis = x(positionMs)
             val padding = 14.dp.toPx().coerceAtMost(size.height / 4f)
             val usableHeight = (size.height - padding * 2).coerceAtLeast(1f)
-            val noteHeight = (usableHeight / (range.second - range.first).coerceAtLeast(1f) * .88f)
-                .coerceIn(6.dp.toPx(), 12.dp.toPx())
+            val noteHeight = (usableHeight / (range.second - range.first).coerceAtLeast(1f) * .72f)
+                .coerceIn(4.dp.toPx(), 7.dp.toPx())
             fun y(midi: Float) = padding + pitchY(midi, range, usableHeight)
             // 少量无音名的辅助线，取消键盘式深浅条纹。
             for (midi in range.first.toInt()..range.second.toInt()) {
@@ -114,21 +127,35 @@ fun SingingPitchTimeline(state: RecordingUiState, modifier: Modifier = Modifier,
                 }
             }
             clipRect(left = inset, right = size.width - inset) {
-                val firstIndex = firstNoteEndingAfter(notes, positionMs - 2_000L)
+                val firstIndex = firstNoteEndingAfter(notes, positionMs - PITCH_HISTORY_MS)
                 for (index in firstIndex until notes.size) {
                     val note = notes[index]
                     val left = x(note.startMs)
                     if (left >= size.width - inset) break
                     val right = x(note.endMs)
                     if (right <= inset) continue
-                    val top = y(note.midiNote) - noteHeight / 2
-                    if (right <= left) continue
+                    val centerY = y(note.midiNote)
+                    val top = centerY - noteHeight / 2
                     val corner = CornerRadius(noteHeight / 2)
-                    val isCurrent = state.playbackPositionMillis >= note.startMs && state.playbackPositionMillis < note.endMs
-                    drawRoundRect(targetColor.copy(alpha = if (isCurrent) .30f else .15f),
-                        Offset(left, top), Size(right - left, noteHeight), corner)
-                    drawRoundRect(targetColor.copy(alpha = if (isCurrent) .95f else .65f),
-                        Offset(left, top), Size(right - left, noteHeight), corner, style = Stroke(1.dp.toPx()))
+                    val isCurrent = note === cue.target
+                    // 同一句的连续换音用细线连接。保留换气间隔，不把休止画成需要唱的长音。
+                    val previous = notes.getOrNull(index - 1)
+                    if (previous != null && note.startMs - previous.endMs in 0..60) {
+                        drawLine(targetColor.copy(alpha = .32f),
+                            Offset(x(previous.endMs) - 1.dp.toPx(), y(previous.midiNote)),
+                            Offset(left + 1.dp.toPx(), centerY), 1.5.dp.toPx())
+                    }
+                    val color = when {
+                        isCurrent -> Color.White
+                        note.endMs <= positionMs -> targetColor.copy(alpha = .29f)
+                        else -> targetColor.copy(alpha = .70f)
+                    }
+                    if (isCurrent) {
+                        val pad = 3.dp.toPx()
+                        drawRoundRect(Color.White.copy(alpha = .10f), Offset(left - pad, top - pad),
+                            Size(right - left + 2 * pad, noteHeight + 2 * pad), CornerRadius(corner.x + pad))
+                    }
+                    drawRoundRect(color, Offset(left, top), Size(right - left, noteHeight), corner)
                     for (span in feedback.matchedSpans) {
                         if (span.pitchSemitones != state.tuning.semitones) continue
                         val from = maxOf(note.startMs, span.startMs)
@@ -143,9 +170,12 @@ fun SingingPitchTimeline(state: RecordingUiState, modifier: Modifier = Modifier,
                 drawLine(Color.White.copy(alpha = .35f), Offset(axis, padding / 2), Offset(axis, size.height - padding / 2), 1.dp.toPx())
                 cue.detectedMidi?.let { midi ->
                     // 容错内吸附到目标横条，明显偏音仍在实际音符位置提示；不折叠八度。
-                    val displayMidi = cue.target?.takeIf { matching || abs(midi - it.midiNote) <= .75f }?.midiNote ?: round(midi)
+                    val displayMidi = cue.target?.takeIf { matching }?.midiNote ?: midi
                     val center = Offset(axis, y(displayMidi).coerceIn(padding / 2, size.height - padding / 2))
-                    drawCircle(if (matching) green else Color.White, 4.dp.toPx(), center)
+                    val color = if (matching) green else Color.White
+                    drawCircle(color.copy(alpha = .19f), 11.dp.toPx(), center)
+                    drawCircle(StudioBackground, 6.5.dp.toPx(), center)
+                    drawCircle(color, 5.dp.toPx(), center)
                 }
             }
         }
@@ -154,7 +184,7 @@ fun SingingPitchTimeline(state: RecordingUiState, modifier: Modifier = Modifier,
                 ReferencePitchState.Failed -> "参考音高加载失败；仍显示您的声音"
                 ReferencePitchState.Loading -> "参考音高加载中…"
                 ReferencePitchState.Unaligned -> "伴奏起点未校准；仍显示您的声音"
-                else -> "暂无参考音高；仍显示您的声音"
+                else -> if (sparse) "参考音太少，仅显示你的声音" else "暂无参考音高，仅显示你的声音"
             }, color = muted, fontSize = 11.sp, modifier = Modifier.weight(1f))
             if (state.referencePitch == ReferencePitchState.Failed) TextButton(onClick = onRetry) { Text("重试", color = green, fontSize = 11.sp) }
         }
@@ -162,23 +192,28 @@ fun SingingPitchTimeline(state: RecordingUiState, modifier: Modifier = Modifier,
 }
 
 @Composable
-private fun PitchHeading(patientNote: Int?, targetNote: Int?, label: String, matching: Boolean) {
-    val muted = Color(0xFF95ADA0)
-    val green = Color(0xFF36CB89)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text("演唱音高", color = muted, fontSize = 12.sp)
+private fun PitchHeading(patientNote: Int?, targetNote: Int?, label: String, matching: Boolean, close: Boolean) {
+    val muted = Color(0xFFB0C3BA)
+    val emphasis = when {
+        matching -> Color(0xFF5CE6A5)
+        close -> Color(0xFFFFD790)
+        else -> Color.White
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("演唱音高", color = muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
         patientNote?.let { midi ->
-            Text("当前 ${midiNoteName(midi.toFloat())}", color = Color.White, fontSize = 11.sp,
+            Text("当前 ${midiNoteName(midi.toFloat())}", color = muted, fontSize = 12.sp,
                 modifier = Modifier.testTag("patient-pitch-label"))
+            Spacer(Modifier.width(14.dp))
         }
         Text(targetNote?.let { "目标 ${midiNoteName(it.toFloat())}" } ?: "目标 —",
-            color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+            color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier.testTag("target-pitch-label"))
     }
-    Row(Modifier.fillMaxWidth().padding(top = 3.dp, bottom = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, color = if (matching) green else muted, fontSize = 11.sp,
-            modifier = Modifier.testTag("pitch-direction-label"))
-        Text("横条目标 · 绿色唱准", color = muted, fontSize = 10.sp)
+    Row(Modifier.fillMaxWidth().padding(top = 3.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = emphasis, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f).testTag("pitch-direction-label"))
+        if (targetNote != null) Text("绿线表示已跟上", color = muted, fontSize = 11.sp)
     }
 }
 

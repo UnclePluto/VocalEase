@@ -40,7 +40,7 @@ class KaraokePitchGuideTest {
         assertFalse(feedback.isMatching)
         assertEquals(listOf(KaraokeMatchSpan(850, 942)), feedback.matchedSpans)
         val cue = singingPitchCue(notes, history, history.last(), 1002, 1002, true, feedback.isMatching)
-        assertEquals("等待稳定人声", cue.label)
+        assertEquals("跟着亮线唱", cue.label)
         assertEquals(72f, cue.target?.midiNote)
         assertNull(cue.cents)
         val fast = singingPitchCue(notes, history, history.last(), 1002, 1090, true, false, sampleSongMs = 970)
@@ -115,10 +115,10 @@ class KaraokePitchGuideTest {
     }
 
     @Test fun pitchCueShowsDirectionAndDoesNotFoldWrongOctaveIntoTarget() {
-        for ((midi, expected) in listOf(58f to "偏低", 62f to "偏高", 72f to "偏高")) {
-            val history = listOf(sample(400, midi), sample(450, midi), sample(500, midi))
+        for ((midi, expected) in listOf(58f to "再唱高一点", 62f to "再唱低一点", 72f to "唱低一点")) {
+            val history = List(5) { sample(300 + it * 50L, midi) }
             val cue = singingPitchCue(target, history, history.last(), 500, 500, true, false)
-            assertTrue(cue.label.startsWith(expected))
+            assertTrue(cue.label.endsWith(expected))
             assertEquals(midi, requireNotNull(cue.detectedMidi), .01f)
         }
         assertEquals("C4", midiNoteName(60f))
@@ -142,6 +142,84 @@ class KaraokePitchGuideTest {
         assertNotNull(cue.detectedMidi)
         assertNull(cue.target)
         assertNull(cue.cents)
+    }
+
+    @Test fun oneSemitoneEitherWayLightsAfterTwoVoicedFramesAndRewardsSustainedFollowing() {
+        for (pitch in listOf(58.75f, 59f, 61f, 61.25f)) {
+            val history = List(10) { sample(it * 46L, pitch) }
+            assertFalse(feedback(history.take(1), 0).isMatching)
+            val early = feedback(history.take(2), 46)
+            assertTrue(early.isMatching)
+            assertEquals(46L, early.matchedDurationMs)
+            val result = feedback(history, 414)
+            val cue = singingPitchCue(target, history, history.last(), 414, 414, true,
+                result.isMatching, matchedDurationMs = result.matchedDurationMs)
+            assertEquals("唱得很稳", cue.label)
+            assertEquals(pitch, requireNotNull(cue.detectedMidi), .01f)
+        }
+    }
+
+    @Test fun onlyConsistentDeviationOnTheSameNoteProducesGuidance() {
+        val history = List(6) { sample(250 + it * 50L, 62f) }
+        fun cue(samples: List<PitchSample>, songMs: Long = 500, speed: Float = 1f) =
+            singingPitchCue(target, samples, samples.last(), 500, songMs, true, false, speed = speed)
+        assertEquals("很接近了", cue(history.takeLast(3)).label)
+        assertEquals("很接近了", cue(history, 100).label)
+        assertEquals("很接近了", cue(history, 300, 2f).label)
+        assertEquals("很接近了", cue(listOf(sample(350, null)) + history.takeLast(3)).label)
+        assertEquals("很接近了", cue(listOf(sample(350, 58f)) + history.takeLast(3)).label)
+        assertEquals("很接近了，再唱低一点", cue(history).label)
+        assertNull(singingPitchCue(target, history, history.last(), 500, 500, true, false,
+            segmentStartMs = 480).detectedMidi)
+    }
+
+    @Test fun absorbsShortNeighborNotesAndAnOctaveGlitchWithoutLosingSustainedChanges() {
+        val raw = listOf(note(0, 340, 63f), note(340, 440, 75f), note(440, 700, 63f),
+            note(700, 820, 62f), note(820, 1040, 63f), note(1040, 1340, 66f),
+            note(1340, 1710, 63f), note(1910, 2310, 63f))
+        assertEquals(listOf(note(0, 1040, 63f), note(1040, 1340, 66f),
+            note(1340, 1710, 63f), note(1910, 2310, 63f)), buildKaraokeGuide(raw))
+        assertEquals(75f, raw[1].midiNote)
+    }
+
+    @Test fun aGlideKeepsItsDirectionAndDoesNotBecomeOneFlatLine() {
+        val raw = List(22) { note(it * 50L, (it + 1) * 50L, 55f + it * .4f) }
+        val guide = buildKaraokeGuide(raw)
+        assertTrue(guide.size in 2..6)
+        assertTrue(guide.zipWithNext().all { (a, b) -> a.midiNote < b.midiNote && a.endMs == b.startMs })
+        assertTrue(guide.last().midiNote - guide.first().midiNote >= 4f)
+        assertEquals(0L, guide.first().startMs)
+        assertEquals(1100L, guide.last().endMs)
+    }
+
+    @Test fun shortMissingFramesAreJoinedButSilenceAndSustainedSemitoneStepsRemain() {
+        val raw = listOf(note(0, 180, 60f), note(260, 500, 60f), note(500, 1200, 61f),
+            note(1200, 1500, 61f, .3f), note(1500, 2300, 61f), note(2500, 2540, 80f))
+        assertEquals(listOf(note(0, 500, 60f), note(500, 1200, 61f), note(1500, 2300, 61f)), buildKaraokeGuide(raw))
+    }
+
+    @Test fun relaxationAppliesToDetectedPcmAtBothSupportedSampleRates() {
+        for (rate in listOf(44100, 48000)) {
+            val detector = com.vocaease.patient.core.media.PitchDetector()
+            for ((frequency, hit) in listOf(277.18 to true, 246.94 to true, 329.63 to false, 523.25 to false, 0.0 to false)) {
+                val count = rate * 46 / 1000
+                val history = List(10) { frame ->
+                    val pcm = ShortArray(count) { i ->
+                        (9000 * kotlin.math.sin(2 * Math.PI * frequency * (frame * count + i) / rate)).toInt().toShort()
+                    }
+                    detector.detect(pcm, rate, frame * 46L)
+                }
+                assertEquals("rate=$rate frequency=$frequency", hit, feedback(history, 414).isMatching)
+            }
+        }
+    }
+
+    @Test fun aNearlyEmptyScoreDoesNotTurnAWholeSongIntoRests() {
+        val few = listOf(note(17000, 17500, 64f))
+        assertTrue(sparseGuide(few, 72000))
+        assertFalse(sparseGuide(few, 0))
+        assertFalse(sparseGuide(few, 10000))
+        assertFalse(sparseGuide(listOf(note(17000, 21500, 64f)), 72000))
     }
 
     @Test fun vibratoBecomesOneHorizontalNote() {
@@ -172,9 +250,9 @@ class KaraokePitchGuideTest {
         assertTrue(result.isMatching)
         assertEquals(listOf(KaraokeMatchSpan(400, 500)), result.matchedSpans)
     }
-    @Test fun aSingleNoiseFrameDoesNotGlowAndWrongSemitoneOrOctaveDoesNotMatch() {
+    @Test fun aSingleNoiseFrameDoesNotGlowAndLargeErrorsOrOctavesDoNotMatch() {
         assertFalse(feedback(listOf(sample(500, 60f)), 500).isMatching)
-        for (midi in listOf(61f, 72f)) {
+        for (midi in listOf(58f, 62f, 48f, 72f)) {
             assertFalse(feedback(listOf(sample(400, midi), sample(450, midi), sample(500, midi)), 500).isMatching)
         }
     }
@@ -197,7 +275,8 @@ class KaraokePitchGuideTest {
     }
     @Test fun toleranceHysteresisPreventsBoundaryFlickerButStopsForClearlyWrongPitch() {
         val history = listOf(sample(400, 60.6f), sample(450, 60.6f), sample(500, 60.6f))
-        assertTrue(feedback(history + sample(550, 60.8f), 550).isMatching)
-        assertFalse(feedback(history + sample(550, 61.1f), 550).isMatching)
+        assertTrue(feedback(history + sample(550, 61.5f), 550).isMatching)
+        assertFalse(feedback(history + sample(550, 61.7f), 550).isMatching)
+        assertFalse(feedback(List(3) { sample(it * 46L, 61.5f) }, 92).isMatching)
     }
 }

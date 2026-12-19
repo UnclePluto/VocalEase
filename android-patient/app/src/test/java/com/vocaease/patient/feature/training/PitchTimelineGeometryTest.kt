@@ -35,7 +35,7 @@ class PitchTimelineGeometryTest {
         val endMs = 3800L
         for (position in listOf(2500L, 3000L, 3500L)) {
             assertEquals(80f, timelineX(position, position, width), .01f)
-            assertEquals(32f, timelineX(endMs, position, width) - timelineX(startMs, position, width), .01f)
+            assertEquals(45.714f, timelineX(endMs, position, width) - timelineX(startMs, position, width), .01f)
         }
         assertTrue(timelineX(startMs, 2500, width) > 80f)
         assertEquals(80f, timelineX(startMs, 3000, width), .01f)
@@ -56,7 +56,7 @@ class PitchTimelineGeometryTest {
     }
 
     @Test fun timelineMovesReferenceLeft() {
-        assertEquals(100f, timelineX(3000, 1000, 800f) - timelineX(3000, 2000, 800f), .1f)
+        assertEquals(142.857f, timelineX(3000, 1000, 800f) - timelineX(3000, 2000, 800f), .1f)
         assertEquals(200f, timelineX(1000, 1000, 800f), .1f)
     }
     @Test fun fallbackShowsThreeSemitonesWithVisibleMovement() {

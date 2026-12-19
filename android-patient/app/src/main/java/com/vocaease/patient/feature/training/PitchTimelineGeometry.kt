@@ -6,8 +6,11 @@ import com.vocaease.patient.core.network.dto.ReferenceNoteDto
 import com.vocaease.patient.core.network.dto.LyricLineDto
 import kotlin.math.round
 
+// 判定线位于左侧四分之一。留 1.4 秒回看，提前展示约 4.2 秒的旋律。
+internal const val PITCH_HISTORY_MS = 1400L
+
 fun timelineX(noteMs: Long, positionMs: Long, widthPx: Float): Float =
-    widthPx / 4f + (noteMs - positionMs) * widthPx / 8000f
+    widthPx / 4f + (noteMs - positionMs) * widthPx / (4f * PITCH_HISTORY_MS)
 
 /** 只改变谱面的坐标；判准仍使用原始时间与绝对音高，不进行八度折叠。 */
 data class PitchDisplayPhrase(

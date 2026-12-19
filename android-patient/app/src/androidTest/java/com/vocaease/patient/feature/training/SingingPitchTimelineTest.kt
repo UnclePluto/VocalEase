@@ -39,12 +39,69 @@ class SingingPitchTimelineTest {
         composeRule.onNodeWithText("8 秒后开唱").assertIsDisplayed()
         composeRule.runOnIdle { state.value = state.value.copy(switchingMode = true) }
         composeRule.onNodeWithTag("intro-countdown").assertDoesNotExist()
-        composeRule.runOnIdle { state.value = state.value.copy(switchingMode = false, playbackPositionMillis = 12001) }
+        composeRule.runOnIdle { state.value = state.value.copy(switchingMode = false, playbackPositionMillis = 13801) }
         composeRule.onNodeWithTag("intro-countdown").assertDoesNotExist()
         composeRule.onNodeWithTag("singing-pitch-canvas").assertIsDisplayed()
         composeRule.runOnIdle { state.value = state.value.copy(playbackPositionMillis = 18500) }
         composeRule.onNodeWithTag("intro-countdown").assertDoesNotExist()
         composeRule.onNodeWithText("目标 A4").assertIsDisplayed()
+    }
+
+    @Test fun relaxedGuideRewardsFollowingButKeepsTheSungNoteAndDoesNotLightOnSilence() {
+        fun note(from: Long, to: Long, midi: Int) = ReferenceNoteDto(from, to, midi.toFloat(), .98f)
+        val notes = listOf(
+            note(0, 420, 57), note(420, 740, 59), note(740, 980, 60), note(980, 1080, 61),
+            note(1080, 1380, 60), note(1380, 1470, 72), note(1470, 1850, 60), note(1850, 2260, 62),
+            note(2260, 2690, 64), note(2690, 3100, 62), note(3100, 3620, 60),
+            note(3910, 4320, 60), note(4320, 4840, 63), note(4840, 5440, 65), note(5440, 6100, 63),
+        )
+        fun stateFor(pitch: Float?) : RecordingUiState {
+            val samples = List(15) { PitchSample(800L + it * 50, pitch, if (pitch == null) 0f else .98f) }
+            return RecordingUiState(
+                referencePitch = ReferencePitchState.Ready("practice", notes),
+                playbackPositionMillis = 1500, recordingDurationMillis = 1500,
+                recordingState = RecordingState.Recording(0, 0), patientPitch = samples.last(), pitchHistory = samples,
+                playbackAnchors = listOf(PlaybackAnchor(0, 0, SongPlaybackMode.ACCOMPANIMENT, true, 0)),
+            )
+        }
+        val state = mutableStateOf(stateFor(277.18f)) // C♯4，距离目标 C4 一个半音
+        composeRule.setContent {
+            SingingPitchTimeline(state.value, Modifier.width(362.dp).height(196.dp)
+                .background(Color(0xFF081910)).padding(12.dp))
+        }
+        fun screenshot(name: String) {
+            val bitmap = composeRule.onNodeWithTag("singing-pitch-timeline").captureToImage().asAndroidBitmap()
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            File(context.cacheDir, name).outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        composeRule.onNodeWithTag("pitch-direction-label").assertTextEquals("唱得很稳")
+        composeRule.onNodeWithTag("target-pitch-label").assertTextEquals("目标 C4")
+        composeRule.onNodeWithTag("patient-pitch-label").assertTextEquals("当前 C♯4")
+        assertTrue(countGreenPixels() > 0)
+        screenshot("guide-steady.png")
+        composeRule.runOnIdle { state.value = stateFor(293.66f) }
+        composeRule.onNodeWithTag("pitch-direction-label").assertTextEquals("很接近了，再唱低一点")
+        assertEquals(0, countGreenPixels())
+        screenshot("guide-close.png")
+        composeRule.runOnIdle { state.value = stateFor(null) }
+        composeRule.onNodeWithTag("patient-pitch-label").assertDoesNotExist()
+        assertEquals(0, countGreenPixels())
+    }
+
+    @Test fun sparseReferenceShowsTheSingerInsteadOfAnIncorrectRest() {
+        val history = List(3) { PitchSample(900 + it * 50L, 220f, .98f) }
+        val state = RecordingUiState(
+            totalDurationMillis = 72_000,
+            referencePitch = ReferencePitchState.Ready("sparse", listOf(ReferenceNoteDto(17000, 17500, 69f, 1f))),
+            playbackPositionMillis = 1000, recordingDurationMillis = 1000,
+            recordingState = RecordingState.Recording(0, 0), patientPitch = history.last(), pitchHistory = history,
+            playbackAnchors = listOf(PlaybackAnchor(0, 0, SongPlaybackMode.ACCOMPANIMENT, true, 0)),
+        )
+        composeRule.setContent { SingingPitchTimeline(state, Modifier.width(362.dp).height(170.dp)) }
+        composeRule.onNodeWithTag("intro-countdown").assertDoesNotExist()
+        composeRule.onNodeWithText("当前 A3").assertIsDisplayed()
+        composeRule.onNodeWithText("参考音太少，仅显示你的声音").assertIsDisplayed()
+        composeRule.onNodeWithTag("target-pitch-label").assertTextEquals("目标 —")
     }
 
     @Test fun voiceBelowTargetRangeKeepsItsPitchLabelAndVisibleMarker() {
@@ -122,7 +179,7 @@ class SingingPitchTimelineTest {
             playbackAnchors = listOf(PlaybackAnchor(0, 0, SongPlaybackMode.ACCOMPANIMENT, true, 0)))
         composeRule.setContent { SingingPitchTimeline(state, Modifier.width(362.dp).height(170.dp)) }
         composeRule.onNodeWithTag("singing-pitch-canvas").assert(SemanticsMatcher.expectValue(
-            SemanticsProperties.StateDescription, "未命中，参考音符保持灰色"))
+            SemanticsProperties.StateDescription, "间奏 / 休止"))
         assertEquals("经过参考线不能自动变绿", 0, countGreenPixels())
     }
     @Test fun correctVoiceLightsNoteAndGlowStopsImmediatelyWhenPitchIsWrong() {
@@ -133,7 +190,7 @@ class SingingPitchTimelineTest {
             playbackAnchors = listOf(PlaybackAnchor(0, 0, SongPlaybackMode.ACCOMPANIMENT, true, 0))))
         composeRule.setContent { SingingPitchTimeline(state.value, Modifier.width(362.dp).height(170.dp).background(Color(0xFF08190F))) }
         composeRule.onNodeWithTag("singing-pitch-canvas").assert(SemanticsMatcher.expectValue(
-            SemanticsProperties.StateDescription, "唱准，音符点亮"))
+            SemanticsProperties.StateDescription, "跟上旋律，音符点亮"))
         assertTrue("真实命中应有绿色绘制", countGreenPixels() > 0)
         saveCanvas("vocaease-karaoke-hit.png")
         composeRule.runOnIdle {
@@ -142,7 +199,7 @@ class SingingPitchTimelineTest {
                 patientPitch = wrong, pitchHistory = history + wrong)
         }
         composeRule.onNodeWithTag("singing-pitch-canvas").assert(SemanticsMatcher.expectValue(
-            SemanticsProperties.StateDescription, "未命中，参考音符保持灰色"))
+            SemanticsProperties.StateDescription, "跟着亮线唱"))
         saveCanvas("vocaease-karaoke-miss.png")
     }
 }
