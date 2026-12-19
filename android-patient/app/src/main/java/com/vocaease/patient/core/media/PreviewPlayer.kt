@@ -71,6 +71,7 @@ interface PreviewEngine {
     val currentPositionMillis: Long
     fun setListener(listener: suspend (PreviewEngineEvent) -> Unit)
     fun load(url: String)
+    fun reloadAfterTuning(url: String) = load(url)
     fun seekTo(positionMillis: Long)
     fun play()
     fun pause()
@@ -147,6 +148,7 @@ class PreviewPlayer internal constructor(
     private var resumeAfterReady = false
     private var pausedDuringBuffering = false
     private var tuningRecoveryUntil: Long? = null
+    private var tuningWatch: Job? = null
     private var mediaLoaded = false
     private var activePreparationToken: PreparationToken? = null
     private var pendingPreparation: CompletableDeferred<Result<Unit>>? = null
@@ -241,11 +243,16 @@ class PreviewPlayer internal constructor(
                         catch (_: Exception) { false }
                         if (applied) {
                             if (boundSessionId == null && mutableState.value == PreviewState.Playing) {
-                                tuningRecoveryUntil = System.nanoTime() + 4_000_000_000L
+                                watchTuningProgress()
                             }
                             mutableTuning.value = command.value
                         }
                         command.completion.complete(applied)
+                    }
+                    is PreviewCommand.Stalled -> {
+                        if (command.generation == generation && command.deadline == tuningRecoveryUntil &&
+                            mutableState.value == PreviewState.Playing && engine.currentPositionMillis == command.position
+                        ) recoverTunedPreview()
                     }
                     is PreviewCommand.CancelPreparation -> {
                         admissionProbe.afterAdmission(PreviewAdmissionPoint.CANCEL_APPLICATION)
@@ -410,7 +417,25 @@ class PreviewPlayer internal constructor(
         }
     }
 
-    // 调音后解码器若报错，只恢复一次未绑定录制的试听。地址过期仍走原授权刷新流程。
+    // 系统可能仍报告 Playing，但输出缓冲已耗尽。间隔大于硬件时钟更新周期，
+    // 只在调音后的短窗口内检查，暂停、换歌或下一次调音都会使旧检查失效。
+    private fun watchTuningProgress() {
+        val deadline = System.nanoTime() + 4_000_000_000L
+        val expected = generation
+        tuningRecoveryUntil = deadline
+        tuningWatch?.cancel()
+        tuningWatch = actorScope.launch {
+            var last = engine.currentPositionMillis
+            repeat(5) {
+                delay(750)
+                val position = engine.currentPositionMillis
+                if (last == position) commands.trySend(PreviewCommand.Stalled(expected, deadline, position))
+                last = position
+            }
+        }
+    }
+
+    // 每次调音后最多恢复一次未绑定录制的试听。地址过期仍走原授权刷新流程。
     private fun recoverTunedPreview(): Boolean {
         val deadline = tuningRecoveryUntil ?: return false
         tuningRecoveryUntil = null
@@ -421,7 +446,8 @@ class PreviewPlayer internal constructor(
         bindListener(++generation, token)
         resumeAfterReady = true
         mutableState.value = PreviewState.Buffering
-        engine.load(grant.url)
+        tuningWatch?.cancel()
+        engine.reloadAfterTuning(grant.url)
         engine.seekTo(position)
         return true
     }
@@ -465,6 +491,7 @@ class PreviewPlayer internal constructor(
     }
 
     private suspend fun applyPause(command: PreviewCommand.Pause) {
+        tuningWatch?.cancel()
         tuningRecoveryUntil = null
         val state = mutableState.value
         if (!mediaLoaded || (state !is PreviewState.Playing && state !is PreviewState.Buffered && state !is PreviewState.Buffering)) {
@@ -576,6 +603,7 @@ class PreviewPlayer internal constructor(
 }
 
 private sealed interface PreviewCommand {
+    data class Stalled(val generation: Long, val deadline: Long, val position: Long) : PreviewCommand
     data class Tune(val value: PlaybackTuning, val completion: CompletableDeferred<Boolean>) : PreviewCommand
     data class Switch(val mode: SongPlaybackMode, val sessionId: String?, val reset: Boolean, val completion: CompletableDeferred<Boolean>) : PreviewCommand
     data class Prepare(
@@ -745,15 +773,28 @@ class ExoPreviewEngine(context: Context) : PreviewEngine {
     override suspend fun setTuning(value: PlaybackTuning): Boolean = withContext(Dispatchers.Main.immediate) {
         if (!player.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH)) return@withContext false
         val parameters = androidx.media3.common.PlaybackParameters(value.speed, value.pitchFactor)
+        // 连续改变音高时，部分设备会卡在排空上一段音频的过程中。就近刷新
+        // 缓冲区，避免继续等待旧参数的尾帧。仅改速度或静音轨追赶不触发。
+        val resetPitch = player.isPlaying && player.playbackParameters.pitch != parameters.pitch &&
+            player.isCurrentMediaItemSeekable
+        val resumeAt = if (resetPitch) currentPositionMillis else 0L
         player.playbackParameters = parameters
+        if (resetPitch) {
+            // Media3 会忽略毫秒位置完全相同的定位。
+            player.seekTo(if (resumeAt == player.currentPosition) resumeAt + 1 else resumeAt)
+        }
         if (player.isPlaying) capturePosition()
         player.playbackParameters == parameters
     }
 
-    override fun load(url: String) {
+    override fun load(url: String) = load(url, recoverTuning = false)
+
+    override fun reloadAfterTuning(url: String) = load(url, recoverTuning = true)
+
+    private fun load(url: String, recoverTuning: Boolean) {
         position = PlaybackPositionSample(0)
         scope.launch {
-            if (player.playerError != null) {
+            if (recoverTuning || player.playerError != null) {
                 // 出错的播放器重新 prepare 可能继续失败。保留两轨各自的音量和调音，
                 // 释放旧解码器后再建新实例，是否续播由 PreviewPlayer 统一控制。
                 val parameters = player.playbackParameters

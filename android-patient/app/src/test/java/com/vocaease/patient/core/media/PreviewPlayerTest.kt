@@ -21,6 +21,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PreviewPlayerTest {
+    @Test fun stalledClockAfterPitchChangeIsRecoveredEvenWithoutAnErrorCallback() = runBlocking {
+        val engine = FakePreviewEngine()
+        val player = PreviewPlayer(engine, PreviewGrantSource { PreviewGrant("https://private.invalid/track", Instant.MAX) })
+        try {
+            player.prepare(SONG_ID)
+            engine.emit(PreviewEngineEvent.Ready)
+            awaitCondition { player.state.value == PreviewState.Buffered }
+            assertTrue(player.play())
+            engine.position = 7_000
+            assertTrue(player.setTuning(PlaybackTuning(-3)))
+            withTimeout(2_500) { while (engine.seeks.isEmpty()) kotlinx.coroutines.delay(25) }
+            assertEquals(listOf(7_000L), engine.seeks)
+            engine.emit(PreviewEngineEvent.Ready)
+            awaitCondition { engine.playCount == 2 }
+            assertEquals(PlaybackTuning(-3), player.tuning.value)
+            assertEquals(2, engine.loadedUrls.size)
+        } finally { player.release(); player.awaitReleased() }
+    }
+
     @Test fun pitchChangeFailureRestartsOnceAtTheSamePositionAndPauseCanCancelResume() = runBlocking {
         for (pause in listOf(false, true)) {
             val engine = FakePreviewEngine()
